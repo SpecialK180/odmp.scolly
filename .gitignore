@@ -1,0 +1,4 @@
+node_modules
+.idea
+*.out.json
+tools/board-pc/*.log

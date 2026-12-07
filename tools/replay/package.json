@@ -1,0 +1,8 @@
+{
+  "name": "odmp-replay",
+  "private": true,
+  "type": "module",
+  "description": "Replays recorded snapshots through the extension (extension/content.js)",
+  "scripts": { "replay": "node replay.mjs" },
+  "dependencies": { "jsdom": "^26.1.0" }
+}

@@ -1,0 +1,51 @@
+name: Release
+
+# Pushing a tag like v1.0.1 tests the code and publishes a GitHub release with the
+# extension ZIP and its SHA-256 checksum. Board PCs install the latest release.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Check that the tag matches the extension version
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          VERSION="$(node -p "require('./extension/manifest.json').version")"
+          if [ "$TAG" != "$VERSION" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match manifest version $VERSION" >&2
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build ZIP and checksum
+        run: |
+          ZIP="odmp-dart-bridge-${VERSION}.zip"
+          (cd extension && zip -r -X "../${ZIP}" .)
+          sha256sum "${ZIP}" > "${ZIP}.sha256"
+          echo "ZIP=${ZIP}" >> "$GITHUB_ENV"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "${ZIP}" "${ZIP}.sha256" \
+            --title "$GITHUB_REF_NAME" --generate-notes

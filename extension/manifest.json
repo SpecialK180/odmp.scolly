@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "ODMP Dart Bridge",
+  "version": "1.0.0",
+  "description": "Reads dart match data from a web page and sends it to a receiver via ODMP.",
+  "permissions": ["storage", "unlimitedStorage", "alarms"],
+  "host_permissions": [
+    "https://game.scoliadarts.com/*",
+    "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["https://game.scoliadarts.com/*"],
+      "js": ["lib/odmp-validate.js","lib/odmp-match.js","lib/dart-tracker.js","lib/odmp-session.js","lib/mode-parser.js","content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ODMP Dart Bridge"
+  }
+}
