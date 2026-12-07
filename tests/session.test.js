@@ -156,3 +156,11 @@ test('isCorrectionOf: visit count may change on at most one side', () => {
   assert.equal(isCorrectionOf(m, [[[60, 41], [45]], [[60, 40], [26, 25]]]), true, 'both values changed, counts equal');
   assert.equal(isCorrectionOf(m, [[[60, 41], [45]], [[60], [26, 25]]]), true, 'one count changed, the other only a value');
 });
+
+test('new session: played_at is the first dart if known, otherwise now', () => {
+  const first = resolveSession(null, ctx({ startedAt: '2026-11-12T21:12:30+01:00' }));
+  assert.equal(first.session.playedAt, '2026-11-12T21:12:30+01:00');
+  assert.equal(resolveSession(null, ctx()).session.playedAt, NOW);
+  // An ongoing match keeps its played_at.
+  assert.equal(resolveSession(stored(), ctx({ startedAt: '2026-11-12T21:12:30+01:00' })).session.playedAt, stored().playedAt);
+});

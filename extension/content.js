@@ -1,7 +1,7 @@
 // Version of this code (= "version" in manifest.json, update together on every bump).
 // Hard-wired instead of getManifest(): this shows in the popup which code
 // is really running, even if Chrome still runs old code after an update.
-const CONTENT_VERSION = '1.0.0';
+const CONTENT_VERSION = '1.0.1';
 
 // Content script: reads the page DOM, rebuilds the complete ODMP match from the history
 // on every relevant change and reports it to the background ({type:'ODMP_EVENT', kind, match}).
@@ -31,6 +31,7 @@ let lastSig = '';            // signature of the last built DOM state (gating)
 let lastWarning = null;      // last stored odmpWarning (null = none)
 const RESTART_CONFIRM_POLLS = 6; // 3 s of empty history before it counts as a rematch
 let emptyPolls = 0;          // consecutive polls with an empty history (rematch candidate)
+let firstDartAt = null;      // time the first dart of a not yet built match was seen (played_at, PROTOCOL 7)
 
 function getText(el) {
   if (!el) return '';
@@ -127,7 +128,11 @@ function splitLegs(blocks) {
     // ASSUMPTION: the running leg is the (newest) block with an isCurrent visit;
     // each panel carries its running visit or a placeholder (score 0) there.
     if (!currentLeg && chrono.some(v => v.isCurrent)) {
-      currentLeg = chrono;
+      // Leg-transition quirk: the new leg's block briefly shows a leading placeholder (score 0)
+      // followed by stale visits of the previous leg. A placeholder is only ever the LAST item
+      // of a genuine block, so everything after it is stale and is cut off.
+      const ph = chrono.findIndex(v => v.isCurrent && v.score === 0);
+      currentLeg = ph >= 0 && ph < chrono.length - 1 ? chrono.slice(0, ph + 1) : chrono;
     } else {
       // Older block: isCurrent placeholders with 0 are not visits.
       completedLegs.unshift(chrono.filter(v => !(v.isCurrent && v.score === 0)).map(v => v.score));
@@ -144,6 +149,16 @@ function extractPlayer(panel) {
     ? Array.from(containers).map(c => getText(byPrefix(c, 'styles_nickname__')))
     : [getText(byPrefix(panel, 'styles_nickname__'))];
 
+  // Doubles: the page marks the teammate who is not up with "styles_secondary__" on the nickname;
+  // the other one is the current thrower. Only trusted if exactly one name is unmarked.
+  let activeName = null;
+  if (containers.length > 1) {
+    const open = Array.from(containers)
+      .map(c => byPrefix(c, 'styles_nickname__'))
+      .filter(n => n && !hasClassPrefix(n, 'styles_secondary__'));
+    if (open.length === 1) activeName = getText(open[0]) || null;
+  }
+
   // Won legs: generic label/value pair ("Legs" / number). Veto in restartConfirmed(), evidence for leg wins in the checkout and in forcedRestart().
   let wonLegs = 0;
   for (const labelEl of allByPrefix(panel, 'styles_label__')) {
@@ -157,14 +172,21 @@ function extractPlayer(panel) {
   // ASSUMPTION: a dart score is a number in "throwActive dd span".
   // ASSUMPTION: only the active panel (or the WinnerTile panel) shows throws of the running
   // visit; stale throws in a freshly active panel are caught by the sum check in buildMatch.
+  // The sector label ("S20", "T20", "D19") sits in the sibling <dt> of the score <dd>; the
+  // label must fit the score (S/D/T × number, 25, Bull = 50), otherwise it is dropped.
   const activeThrows = [];
+  const activeSectors = [];
   panel.querySelectorAll('[class*="styles_throwActive__"] dd span').forEach(el => {
     const v = parseInt(getText(el), 10);
-    if (!isNaN(v)) activeThrows.push(v);
+    if (isNaN(v)) return;
+    activeThrows.push(v);
+    const dd = el.closest('dd');
+    const dt = dd && dd.parentElement ? dd.parentElement.querySelector('dt') : null;
+    activeSectors.push(dt ? sectorFor(getText(dt), v) : null);
   });
   const hasActiveThrows = panel.querySelector('[class*="styles_throwActive__"]') !== null;
 
-  return { names, wonLegs, activeThrows, hasActiveThrows, blocks: extractBlocks(panel) };
+  return { names, activeName, wonLegs, activeThrows, activeSectors, hasActiveThrows, blocks: extractBlocks(panel) };
 }
 
 // Raw DOM state (also stored by the snapshot recorder as "extracted").
@@ -213,6 +235,7 @@ function committedVisits(data) {
   const curLeg = Math.max(0, ...players.map(p => p.completedLegs.length));
   const legs = [];
   for (let l = 0; l < curLeg; l++) legs.push(players.map(p => p.completedLegs[l] || []));
+  dropStaleZeros(legs, data.mode.startScore);
   const liveCounted = players.map(() => false);
   const completedWins = players.map((_, i) =>
     legs.filter(perSide => perSide[i].reduce((t, x) => t + x, 0) === data.mode.startScore).length);
@@ -239,7 +262,8 @@ function committedVisits(data) {
       // Running visit of the active side: only after the player change.
       else if (i === activePlayerIndex) take = false;
       // ASSUMPTION: isCurrent with 0 and no throwActive is a placeholder, not a (zero) visit.
-      else take = !(v.score === 0 && !p.hasActiveThrows);
+      // Stale throws (e.g. the previous leg's checkout dart still shown) contradict a 0 score: placeholder as well.
+      else take = !(v.score === 0 && (!p.hasActiveThrows || p.activeThrows.some(t => t > 0)));
       if (!take) continue;
       if (v.isCurrent) liveCounted[i] = true;
       out.push(v.score);
@@ -250,6 +274,42 @@ function committedVisits(data) {
   return { legs, current, curLeg, liveCounted };
 }
 
+// Leg-transition quirk (duels): the new leg's placeholder (score 0) briefly lands as an extra
+// trailing visit in the block of the leg just finished, for the side that lost it. The throwing
+// order makes this detectable: the loser has at most as many visits as the winner (exactly as many
+// if the loser started the leg, one fewer if the winner started; the starter alternates every leg).
+// A trailing 0 that exceeds that count is the placeholder and is removed.
+function dropStaleZeros(legs, startScore) {
+  let starter = -1;
+  legs.forEach((perSide, l) => {
+    if (perSide.length !== 2) return;
+    const w = perSide.findIndex(sc => sc.reduce((t, x) => t + x, 0) === startScore);
+    if (w < 0) return;
+    const o = 1 - w;
+    const cw = perSide[w].length;
+    if (starter < 0) starter = perSide[o].length === cw ? o : w; // first leg: starter from the counts
+    const allowed = starter === w ? cw - 1 : cw;
+    const sc = perSide[o];
+    if (sc.length === allowed + 1 && sc[sc.length - 1] === 0) perSide[o] = sc.slice(0, -1);
+    starter = 1 - starter;
+  });
+}
+
+// Sector label of a dart if it matches the dart's score, else null.
+function sectorFor(label, score) {
+  const m = /^([SDT])(\d{1,2})$/.exec(label);
+  if (m) {
+    const n = parseInt(m[2], 10);
+    const mult = { S: 1, D: 2, T: 3 }[m[1]];
+    return n >= 1 && n <= 20 && n * mult === score ? label : null;
+  }
+  if (label === '25') return score === 25 ? label : null;
+  if (label === 'Bull') return score === 50 ? label : null;
+  // Miss: the page labels it "Keine" (German UI), "None" in English.
+  if (label === 'Keine' || label === 'None') return score === 0 ? 'None' : null;
+  return null;
+}
+
 const dartKey = (leg, side, visit) => `${leg}:${side}:${visit}`;
 
 // Remember live darts of the running visit (active side or the WinnerTile winner's checkout).
@@ -257,14 +317,19 @@ function observeDarts(trk, data, c) {
   if (data.winnerTileVisible && data.winnerTilePanelIdx >= 0) {
     const w = data.winnerTilePanelIdx;
     const k = c.current[w].length - 1;
-    if (k >= 0) trk.observe(dartKey(c.curLeg, w, k), data.players[w].activeThrows);
+    if (k >= 0) {
+      trk.observe(dartKey(c.curLeg, w, k), data.players[w].activeThrows, data.players[w].activeSectors);
+      if (data.players[w].activeThrows.length > 0) trk.observeThrower(dartKey(c.curLeg, w, k), data.players[w].activeName);
+    }
     return;
   }
   const a = data.activePlayerIndex;
   if (a < 0) return;
   // If the running visit already counts as the checkout, the throws belong to it, otherwise to the next.
   const k = c.current[a].length - (c.liveCounted[a] ? 1 : 0);
-  trk.observe(dartKey(c.curLeg, a, k), data.players[a].activeThrows);
+  trk.observe(dartKey(c.curLeg, a, k), data.players[a].activeThrows, data.players[a].activeSectors);
+  // Only with a dart on screen: the marker has settled on the new thrower by then.
+  if (data.players[a].activeThrows.length > 0) trk.observeThrower(dartKey(c.curLeg, a, k), data.players[a].activeName);
 }
 
 // ASSUMPTION: a bust appears in the history as score 0. Its darts do not sum to 0, fail the
@@ -272,7 +337,12 @@ function observeDarts(trk, data, c) {
 function observationLegs(c, trk) {
   const all = c.current.some(s => s.length > 0) ? [...c.legs, c.current] : c.legs;
   return all.map((perSide, l) => ({
-    perSide: perSide.map((scores, i) => ({ scores, darts: scores.map((_, k) => trk.get(dartKey(l, i, k))) })),
+    perSide: perSide.map((scores, i) => ({
+      scores,
+      darts: scores.map((_, k) => trk.get(dartKey(l, i, k))),
+      sectors: scores.map((_, k) => trk.getSectors(dartKey(l, i, k))),
+      throwers: scores.map((_, k) => trk.getThrower(dartKey(l, i, k))),
+    })),
   }));
 }
 
@@ -340,7 +410,7 @@ function build(data, c, restart) {
   const playersKey = sides.map(s => s.names.map(normalizeName).join('&')).join('|');
   const now = localIso();
   const res = resolveSession(session, {
-    playersKey, visitCount, now, restart, newId: () => crypto.randomUUID(),
+    playersKey, visitCount, now, startedAt: firstDartAt, restart, newId: () => crypto.randomUUID(),
   });
   const isNew = !session || res.session.matchId !== session.matchId;
   const trk = isNew ? createDartTracker() : tracker;
@@ -376,6 +446,7 @@ function build(data, c, restart) {
     send(eventKind(prev ? prev.result.outcome : null, match), match);
   }
   session = { ...res.session, lastMatch: match };
+  firstDartAt = null;
   lastPayload = match;
   chrome.storage.local.set({ [KEY_SESSION]: session });
   persistTracker();
@@ -387,6 +458,8 @@ function poll() {
   const data = extractGameData();
   if (!data) { emptyPolls = 0; return; }
   const c = committedVisits(data);
+  // played_at is "before the first dart": note the time of the first dart while no visit is in the history yet.
+  if (firstDartAt === null && countVisits(c) === 0 && data.players.some(p => p.activeThrows.length > 0)) firstDartAt = localIso();
   const restart = forcedRestart(data, c);
   if (restart) emptyPolls = 0;
   else if (!restartConfirmed(data, c)) { lastSig = ''; return; }

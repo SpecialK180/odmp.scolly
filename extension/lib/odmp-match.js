@@ -49,6 +49,19 @@ function inferStarter(counts, nextSide, winnerSide, previousStarter) {
   return alternate;
 }
 
+const SECTOR_VALUE = /^(?:([SDT])(\d{1,2})|25|Bull|None)$/;
+function sectorValue(x) {
+  if (typeof x !== 'string') return null;
+  const m = SECTOR_VALUE.exec(x);
+  if (!m) return null;
+  if (m[1]) return parseInt(m[2], 10) * { S: 1, D: 2, T: 3 }[m[1]];
+  return x === '25' ? 25 : x === 'Bull' ? 50 : 0;
+}
+function sectorsFit(sec, darts) {
+  return Array.isArray(sec) && Array.isArray(darts) && sec.length === darts.length &&
+    sec.every((x, k) => sectorValue(x) === darts[k]);
+}
+
 // Darts of a visit if they fit the visit, otherwise null.
 function validDarts(darts, score, checkout) {
   if (!Array.isArray(darts) || darts.length < 1 || darts.length > 3) return null;
@@ -86,6 +99,8 @@ function buildLeg(leg, idx, obs, n, previousStarter, isLast) {
   if (perSide.length !== n) return { error: `Leg ${idx + 1}: ${n} sides expected` };
   const scores = perSide.map((p) => (p && Array.isArray(p.scores) ? p.scores : []));
   const darts = perSide.map((p) => (p && Array.isArray(p.darts) ? p.darts : []));
+  const sectors = perSide.map((p) => (p && Array.isArray(p.sectors) ? p.sectors : []));
+  const throwers = perSide.map((p) => (p && Array.isArray(p.throwers) ? p.throwers : []));
   let winner = null;
   for (let i = 0; i < n; i++) {
     let rem = obs.startScore;
@@ -119,6 +134,10 @@ function buildLeg(leg, idx, obs, n, previousStarter, isLast) {
       const d = validDarts(darts[i][r], score, isCheckout);
       const v = { side: i + 1, score, remaining: rems[i], bust: false, darts_thrown: isCheckout && d ? d.length : 3 };
       Object.defineProperty(v, '_darts', { value: d, enumerable: false });
+      Object.defineProperty(v, '_thrower', { value: throwers[i][r] === undefined ? null : throwers[i][r], enumerable: false });
+      // Sectors only if complete and matching the darts one by one (e.g. T20 = 60).
+      const sec = d ? sectors[i][r] : null;
+      Object.defineProperty(v, '_sectors', { value: sectorsFit(sec, d) ? sec : null, enumerable: false });
       if (isCheckout) checkout = v; else visits.push(v);
     }
   }
@@ -161,12 +180,23 @@ function buildMatch(obs) {
     }
   }
 
+  // `player` on every visit of a side or on none (7.3): only if every visit's thrower is known and belongs to the side.
+  const named = s.sides.map((side) => {
+    const key = (x) => normalizeName(x);
+    const members = new Map(side.players.map((p) => [key(p.name), p]));
+    const all = legs.flatMap((l) => l.visits).filter((v) => v.side === side.side);
+    return side.players.length > 1 && all.length > 0 && all.every((v) => members.has(key(v._thrower || ''))) ? members : null;
+  });
+
   const visits = legs.flatMap((l) => l.visits);
   const throws = visits.length > 0 && visits.every((v) => v._darts);
   for (const l of legs) {
     l.visits = l.visits.map((v) => {
-      const out = { side: v.side, score: v.score, remaining: v.remaining, bust: v.bust, darts_thrown: v.darts_thrown };
-      if (throws) out.darts = v._darts.map((d) => ({ score: d }));
+      const out = { side: v.side };
+      const members = named[v.side - 1];
+      if (members) out.player = { name: members.get(normalizeName(v._thrower)).name };
+      Object.assign(out, { score: v.score, remaining: v.remaining, bust: v.bust, darts_thrown: v.darts_thrown });
+      if (throws) out.darts = v._darts.map((d, k) => (v._sectors ? { score: d, sector: v._sectors[k] } : { score: d }));
       return out;
     });
   }

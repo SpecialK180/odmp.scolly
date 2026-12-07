@@ -95,7 +95,7 @@ which ODMP events would be sent.
 
 ## Versioning
 
-Currently `1.0.0`; until the first release the version stays unchanged. After that, on every change to `extension/`
+Currently `1.0.1`. On every change to `extension/`
 the `version` in `manifest.json` is bumped (together with `CONTENT_VERSION` and `BACKGROUND_VERSION`); for the rule and
 its reasoning see `CLAUDE.md`, for how updates are distributed see
 [docs/auto-update.md](docs/auto-update.md).

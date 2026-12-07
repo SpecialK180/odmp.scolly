@@ -71,7 +71,7 @@ function resolveSession(stored, ctx) {
   return {
     session: {
       matchId: ctx.newId(),
-      playedAt: ctx.now,
+      playedAt: ctx.startedAt || ctx.now,
       playersKey: ctx.playersKey,
       visitCount: ctx.visitCount,
       lastMatch: null,

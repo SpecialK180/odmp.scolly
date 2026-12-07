@@ -11,8 +11,10 @@
 //   winner: panel index with WinnerTile or -1,
 //   panels: [{
 //     names: ['Anna'] (singles) | ['Anna', 'Ben'] (doubles, playerContainer wrapper),
+//     thrower: doubles only, index of the teammate who is up; the others' nicknames get styles_secondary__ (as on the page),
 //     wonLegs: 0,
 //     throws: [20, 20] | null   (null = no throwActive element),
+//     sectors: ['S20', 'Keine']  optional sector labels for throws (default: dart number),
 //     legs: [[60, 41], [26, cur(0)]]   chronological; number = visit, cur(n) = isCurrent visit
 //   }]
 // }
@@ -45,14 +47,14 @@ function historyHtml(legs, horizontal) {
 function panelHtml(p, i, state) {
   const horizontal = state.layout === 'horizontal';
   const names = p.names.length > 1
-    ? p.names.map((n) => `<div class="styles_playerContainer__${h()}"><span class="styles_nickname__${h()}">${esc(n)}</span></div>`).join('')
+    ? p.names.map((n, k) => `<div class="styles_playerContainer__${h()}"><span class="styles_nickname__${h()}${p.thrower !== undefined && p.thrower !== k ? ` styles_secondary__${h()}` : ''}">${esc(n)}</span></div>`).join('')
     : `<span class="styles_nickname__${h()}">${esc(p.names[0])}</span>`;
   const counter = state.winner === i
     ? `<div class="styles_winnerTile__${h()}">Winner</div>`
     : `<div class="styles_counter__${h()}">${p.counter === undefined ? '' : p.counter}</div>`;
   const legsStat = `<div><span class="styles_label__${h()}">Legs</span><span class="styles_value__${h()}">${p.wonLegs || 0}</span></div>`;
   const throws = p.throws
-    ? `<dl class="styles_throwActive__${h()}">${p.throws.map((t, k) => `<div><dt>${k + 1}</dt><dd><span>${t}</span></dd></div>`).join('')}</dl>`
+    ? `<dl class="styles_throwActive__${h()}">${p.throws.map((t, k) => `<div><dd><span>${t}</span></dd><dt>${p.sectors ? `<span>${p.sectors[k]}</span>` : k + 1}</dt></div>`).join('')}</dl>`
     : '';
   const cls = `styles_playerTab__${h()}` + (state.active === i ? ` styles_isActive__${h()}` : '');
   return `<li class="${cls}">${names}${counter}${legsStat}${throws}${historyHtml(p.legs || [], horizontal)}</li>`;

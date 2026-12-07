@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ODMP Dart Bridge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Reads dart match data from a web page and sends it to a receiver via ODMP.",
   "permissions": ["storage", "unlimitedStorage", "alarms"],
   "host_permissions": [

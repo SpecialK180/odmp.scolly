@@ -616,3 +616,162 @@ test('manifest loads the libs before content.js', () => {
   assert.deepEqual(manifest.content_scripts[0].js, [...LIBS, 'content.js']);
   assert.equal(manifest.name, 'ODMP Dart Bridge');
 });
+
+// Leg-transition quirks seen in a real recording: the page briefly renders inconsistent blocks.
+// None of them may change the match or send an event (same as the clean leg2Start after leg1Won).
+const L1 = { wonLegs: 1 };
+
+test('leg transition: new leg block shows a leading placeholder plus stale visits of the previous leg → ignored', async () => {
+  const env = await playUntil('leg1Won');
+  const n = env.events.length;
+  env.show({
+    active: 1,
+    panels: [
+      P('Anna', [[60, 41], [cur(0), cur(41)]], L1),
+      P('Ben', [[45], [cur(0), 45, cur(26)]], { throws: [] }),
+    ],
+  });
+  assert.equal(env.events.length, n);
+  env.show(S.leg2Start);
+  assert.equal(env.events.length, n);
+  assert.deepEqual(env.warns, []);
+});
+
+test('leg transition: placeholder lands as extra trailing 0 in the finished leg of the loser → dropped', async () => {
+  const env = await playUntil('matchWon');
+  const n = env.events.length;
+  // Leg 2 was started by Ben, Anna checked out: Ben has at most 2 visits there, not [26, 26, 0].
+  env.show({
+    active: 0,
+    panels: [P('Anna', [[60, 41], [60, 41]], { wonLegs: 2 }), P('Ben', [[45], [26, 26, 0]])],
+  });
+  assert.equal(env.events.length, n);
+});
+
+test('leg transition: trailing 0 of a finished leg stays if the visit order allows it', async () => {
+  const env = await playUntil('matchWon');
+  const n = env.events.length;
+  // Ben started leg 2 and Anna checked out: Ben has 2 visits, the last one a real 0 → not a placeholder.
+  env.show({
+    active: 0,
+    panels: [P('Anna', [[60, 41], [60, 41]], { wonLegs: 2 }), P('Ben', [[45], [26, 0]])],
+  });
+  const ev = env.events.slice(n);
+  assert.ok(ev.length >= 1);
+  assert.deepEqual(ev[ev.length - 1].match.legs[1].visits.filter((v) => v.side === 2).map((v) => v.score), [26, 0]);
+});
+
+test('leg transition: stale checkout throws on a 0 placeholder of the inactive panel do not create a 0 visit', async () => {
+  const env = await playUntil('leg1Won');
+  const n = env.events.length;
+  env.show({
+    active: 1,
+    panels: [P('Anna', [[60, 41], [cur(0)]], { ...L1, throws: [1, 20, 20] }), P('Ben', [[45], [cur(0)]], { throws: [] })],
+  });
+  assert.equal(env.events.length, n);
+  assert.deepEqual(env.warns, []);
+});
+
+test('sectors: every dart carries its sector, a miss ("Keine") counts as None and keeps the visit complete', async () => {
+  const env = await load();
+  env.show(S.start);
+  const sectors = ['S20', 'Keine', 'T20'];
+  env.show({ active: 0, panels: [P('Anna', [[cur(80)]], { throws: [20, 0, 60], sectors }), P('Ben', [[cur(0)]])] });
+  env.show({ active: 1, panels: [P('Anna', [[80, cur(0)]]), P('Ben', [[cur(0)]], { throws: [] })] });
+  assertValid(env.events);
+  const v = env.events[env.events.length - 1].match.legs[0].visits[0];
+  assert.deepEqual(v.darts, [
+    { score: 20, sector: 'S20' }, { score: 0, sector: 'None' }, { score: 60, sector: 'T20' },
+  ]);
+});
+
+test('sectors: a label that does not fit the score drops the sectors of the visit, scores stay', async () => {
+  const env = await load();
+  env.show(S.start);
+  env.show({ active: 0, panels: [P('Anna', [[cur(80)]], { throws: [20, 0, 60], sectors: ['S20', 'Keine', 'D20'] }), P('Ben', [[cur(0)]])] });
+  env.show({ active: 1, panels: [P('Anna', [[80, cur(0)]]), P('Ben', [[cur(0)]], { throws: [] })] });
+  assertValid(env.events);
+  const v = env.events[env.events.length - 1].match.legs[0].visits[0];
+  assert.deepEqual(v.darts, [{ score: 20 }, { score: 0 }, { score: 60 }]);
+});
+
+// Real doubles game (Scolia recording 2026-12-07): the page marks the teammate who is not up with
+// styles_secondary__ on the nickname. The thrower of every visit ends up in visits[].player.
+const REAL_DOUBLES = [
+  [0, 0, [20, 60, 60]], [1, 0, [20, 20, 20]], [0, 1, [20, 20, 3]], [1, 1, [20, 5, 60]],
+  [0, 0, [60, 20, 20]], [1, 0, [60, 60, 20]], [0, 1, [60, 20, 20]], [1, 1, [5, 20, 20]],
+  [0, 0, [20, 60, 38]],
+];
+const TEAMS = [['Taylor', 'Elite'], ['Fortgeschritten', 'Mittelstufe']];
+const sumOf = (a) => a.reduce((t, x) => t + x, 0);
+
+// Frame of the page while visit `k` is thrown (`darts` shown) or just before (`darts` empty).
+// As on the page: the active panel ends in the running visit (placeholder 0 before the first dart),
+// the waiting panel keeps its last visit as isCurrent.
+function doublesFrame(k, showDarts) {
+  const done = REAL_DOUBLES.slice(0, k);
+  const [team, who, darts] = REAL_DOUBLES[k];
+  const last = REAL_DOUBLES.length - 1;
+  const panels = TEAMS.map((names, t) => {
+    const mine = done.filter((v) => v[0] === t);
+    const scores = mine.map((v) => sumOf(v[2]));
+    let legs;
+    if (t === team) legs = [...scores, cur(showDarts ? sumOf(darts) : 0)];
+    else legs = scores.length ? [...scores.slice(0, -1), cur(scores[scores.length - 1])] : [cur(0)];
+    // Waiting team still marks its last thrower, the active team marks the one who is up.
+    const thrower = t === team ? who : (mine.length ? mine[mine.length - 1][1] : 0);
+    return P(names, [legs], { thrower, throws: t === team && showDarts ? darts : null });
+  });
+  return { mode: '501 ∙ Best Of 1 legs ∙ D-Out', active: team, winner: showDarts && k === last ? team : -1, panels };
+}
+
+function playDoubles(env, upTo = REAL_DOUBLES.length) {
+  for (let k = 0; k < upTo; k++) { env.show(doublesFrame(k, false)); env.show(doublesFrame(k, true)); }
+}
+
+test('doubles: thrower of every visit is taken from the teammate marker (real recording)', async () => {
+  const env = await load();
+  playDoubles(env);
+  const m = env.events[env.events.length - 1].match;
+  assert.equal(m.result.outcome, 'won');
+  assert.deepEqual(m.legs[0].visits.map((v) => v.player.name),
+    ['Taylor', 'Fortgeschritten', 'Elite', 'Mittelstufe', 'Taylor', 'Fortgeschritten', 'Elite', 'Mittelstufe', 'Taylor']);
+  assert.deepEqual(m.legs[0].visits.map((v) => v.score), [140, 60, 43, 85, 100, 140, 100, 45, 118]);
+  assertValid(env.events);
+});
+
+test('doubles: one unreadable thrower drops player for that side only', async () => {
+  const env = await load();
+  for (let k = 0; k < 4; k++) {
+    const f = doublesFrame(k, false), g = doublesFrame(k, true);
+    // Team 1's first visit: both teammates marked (nobody up) → unreadable.
+    if (k === 0) [f, g].forEach((x) => { x.panels[0].thrower = 5; });
+    env.show(f); env.show(g);
+  }
+  env.show(doublesFrame(4, false));
+  const m = env.events[env.events.length - 1].match;
+  assert.deepEqual(m.legs[0].visits.map((v) => (v.player ? v.player.name : null)),
+    [null, 'Fortgeschritten', null, 'Mittelstufe']);
+  assertValid(env.events);
+});
+
+test('rematch: played_at is the first dart, not the first finished visit', async () => {
+  const env = await load();
+  playDoubles(env);
+  const first = env.events[env.events.length - 1].match.match_id;
+  const t0 = Date.now();
+  const fresh = (t0Throws, running, active) => ({
+    mode: '501 ∙ Best Of 1 legs ∙ D-Out', active,
+    panels: [
+      P(TEAMS[0], [[cur(running)]], { thrower: 0, throws: active === 0 ? t0Throws : null }),
+      P(TEAMS[1], [[cur(0)]], { thrower: 0 }),
+    ],
+  });
+  env.show(fresh([20], 0, 0));
+  await new Promise((r) => setTimeout(r, 2100));
+  env.show(fresh([20, 20, 20], 60, 0));
+  env.show(fresh(null, 60, 1));
+  const m = env.events[env.events.length - 1].match;
+  assert.notEqual(m.match_id, first, 'a new match is expected');
+  assert.ok(Date.parse(m.played_at) <= t0 + 1000, `played_at ${m.played_at} is after the first dart`);
+});

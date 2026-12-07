@@ -293,3 +293,65 @@ test('inconsistent observation -> error instead of an invalid match', () => {
   const bad = { perSide: [{ scores: [181], darts: [] }, { scores: [], darts: [] }] };
   assert.equal(typeof buildMatch(obs({ legs: [bad] })).error, 'string');
 });
+
+test('sectors matching the darts are emitted, mismatching ones are dropped', () => {
+  const m = buildMatch(obs({
+    legsToWin: 1,
+    legs: [{ perSide: [
+      { scores: [140, 140, 140, 81], darts: [[60, 60, 20], [60, 60, 20], [60, 60, 20], [60, 20, 1]],
+        sectors: [['T20', 'T20', 'S20'], ['T20', 'T20', 'S20'], ['T20', 'T20', 'S20'], ['T20', 'S20', 'S5']] },
+      { scores: [100, 100, 100], darts: [[20, 60, 20], [20, 60, 20], [20, 60, 20]],
+        sectors: [['S20', 'T20', 'S20'], ['S20', 'T20', 'S20'], ['S20', 'T20', 'S20']] },
+    ] }],
+  }));
+  assert.ok(!m.error, m.error);
+  const v = m.match.legs[0].visits;
+  const first = v.find((x) => x.side === 1);
+  assert.deepEqual(first.darts, [{ score: 60, sector: 'T20' }, { score: 60, sector: 'T20' }, { score: 20, sector: 'S20' }]);
+  // Last visit of side 1: sector S5 does not fit score 1 → no sectors for that visit, scores remain.
+  const last = v.filter((x) => x.side === 1).pop();
+  assert.deepEqual(last.darts, [{ score: 60 }, { score: 20 }, { score: 1 }]);
+  assert.deepEqual(validateMatch(m.match, 'match.completed'), []);
+});
+
+// Doubles: `player` on every visit of a side or on none (PROTOCOL 7.3).
+function doublesObs(throwers) {
+  return {
+    matchId: '6f1d2c9a-3b7e-4a4c-9e21-7d0b8f3a6c55', playedAt: '2026-12-07T12:06:45+01:00', now: '2026-12-07T12:08:00+01:00',
+    startScore: 501, format: 'best_of', legsToWin: 1, out: 'double',
+    sides: [{ names: ['Taylor', 'Elite'] }, { names: ['Fortgeschritten', 'Mittelstufe'] }],
+    legs: [{ perSide: [
+      { scores: [140, 43], darts: [null, null], throwers: throwers[0] },
+      { scores: [60, 85], darts: [null, null], throwers: throwers[1] },
+    ] }],
+    nextSide: null,
+  };
+}
+
+test('doubles: player is set on every visit when all throwers are known', () => {
+  const r = buildMatch(doublesObs([['Taylor', 'Elite'], ['Fortgeschritten', 'Mittelstufe']]));
+  assert.equal(r.error, undefined);
+  assert.deepEqual(r.match.legs[0].visits.map((v) => [v.side, v.player.name]),
+    [[1, 'Taylor'], [2, 'Fortgeschritten'], [1, 'Elite'], [2, 'Mittelstufe']]);
+  assert.deepEqual(validateMatch(r.match, 'match.updated'), []);
+});
+
+test('doubles: names are matched normalised and written as in sides', () => {
+  const r = buildMatch(doublesObs([[' taylor ', 'ELITE'], ['Fortgeschritten', 'Mittelstufe']]));
+  assert.deepEqual(r.match.legs[0].visits.filter((v) => v.side === 1).map((v) => v.player.name), ['Taylor', 'Elite']);
+});
+
+test('doubles: one unknown or foreign thrower leaves that side without player', () => {
+  for (const bad of [null, undefined, 'Nobody', 'Fortgeschritten']) {
+    const r = buildMatch(doublesObs([['Taylor', bad], ['Fortgeschritten', 'Mittelstufe']]));
+    assert.equal(r.error, undefined);
+    assert.deepEqual(r.match.legs[0].visits.filter((v) => v.side === 1).map((v) => v.player), [undefined, undefined]);
+    assert.deepEqual(r.match.legs[0].visits.filter((v) => v.side === 2).map((v) => v.player.name), ['Fortgeschritten', 'Mittelstufe']);
+    assert.deepEqual(validateMatch(r.match, 'match.updated'), []);
+  }
+});
+
+test('singles: no player on visits', () => {
+  const r = buildMatch({ ...doublesObs([[], []]), sides: [{ names: ['A'] }, { names: ['B'] }] });
+  assert.ok(r.match.legs[0].visits.every((v) => v.player === undefined));
+});

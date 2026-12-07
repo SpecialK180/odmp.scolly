@@ -2,7 +2,7 @@
 // Hard-wired instead of getManifest(): a stale service worker reports through
 // getManifest() the new manifest version although it still runs old code.
 // That is why source.version in the ODMP envelope comes from here as well.
-const BACKGROUND_VERSION = '1.0.0';
+const BACKGROUND_VERSION = '1.0.1';
 
 // Glue only: the logic lives in lib/odmp-sender.js and the pure modules before it.
 importScripts(
