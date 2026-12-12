@@ -16,7 +16,7 @@ Open the popup -> switch on "Record", let a game run on the page, then
 (From the repo root, the jsdom installed there is also sufficient.)
 
 ## Usage
-    node tools/replay/replay.mjs <snapshots.json> [--out events.json] [--polls N]
+    node tools/replay/replay.mjs <snapshots.json> [--out events.json] [--polls N] [--coverage]
 
 For each snapshot the recorded HTML is loaded and the poll of `content.js` is triggered.
 The state (leg detection, session) is kept between snapshots.
@@ -29,6 +29,9 @@ Options:
 - `--out events.json` writes the events (`kind` + `match`) as JSON.
 - `--polls N` calls the poll N times per snapshot (default 1). Some decisions need
   several consecutive polls, e.g. rematch detection after 6 empty polls.
+- `--coverage` additionally prints which cases of the snapshot checklist the recording contains (Bull, 25,
+  busts in the three variants, checkouts with 1/2 darts and with Bull, starter rotation, rematches, corrected
+  events) and marks the missing ones. It looks at the last event of every match.
 
 ## Exit codes
 - 0: all events valid

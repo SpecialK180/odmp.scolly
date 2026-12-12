@@ -78,3 +78,19 @@ test('replay: without argument usage and exit code 1', () => {
   assert.equal(r.status, 1);
   assert.match(r.stderr, /Usage/);
 });
+
+test('replay: --coverage reports what the recording contains and what is missing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odmp-replay-'));
+  try {
+    const r = run(writeRecording(dir), '--coverage');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /Coverage/);
+    assert.match(r.stdout, /1 matches \(0 finished\), 1 at detail level throws/);
+    assert.match(r.stdout, /MISSING\s+Bull \(50\): 0/);
+    assert.match(r.stdout, /MISSING\s+bust over the rest: 0/);
+    assert.match(r.stdout, /MISSING\s+checkout with Bull: 0/);
+    assert.match(r.stdout, /MISSING\s+rematches \(more than one match\): 0/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

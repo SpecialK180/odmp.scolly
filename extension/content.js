@@ -1,7 +1,7 @@
 // Version of this code (= "version" in manifest.json, update together on every bump).
 // Hard-wired instead of getManifest(): this shows in the popup which code
 // is really running, even if Chrome still runs old code after an update.
-const CONTENT_VERSION = '1.0.1';
+const CONTENT_VERSION = '1.1.0';
 
 // Content script: reads the page DOM, rebuilds the complete ODMP match from the history
 // on every relevant change and reports it to the background ({type:'ODMP_EVENT', kind, match}).
@@ -186,7 +186,16 @@ function extractPlayer(panel) {
   });
   const hasActiveThrows = panel.querySelector('[class*="styles_throwActive__"]') !== null;
 
-  return { names, activeName, wonLegs, activeThrows, activeSectors, hasActiveThrows, blocks: extractBlocks(panel) };
+  // Real recording (2026-12-09): the starter of the running leg carries a marker next to the nickname.
+  // It flips together with the history of the new leg (the old leg's WinnerTile still shows the old marker).
+  const isLegStarter = panel.querySelector('[data-label="leg-starter"]') !== null;
+  // A bust shows "Überwurf" in the status area (German UI) of the busting panel until its next turn; the
+  // history keeps the visit as 0 with the remainder unchanged.
+  const busted = byPrefix(panel, 'styles_statusInfoBusted__') !== null;
+
+  return {
+    names, activeName, wonLegs, activeThrows, activeSectors, hasActiveThrows, isLegStarter, busted, blocks: extractBlocks(panel),
+  };
 }
 
 // Raw DOM state (also stored by the snapshot recorder as "extracted").
@@ -211,12 +220,16 @@ function extractGameData() {
   dropResidualBlocks(players, winnerTilePanelIdx);
   players.forEach(p => Object.assign(p, splitLegs(p.blocks)));
 
+  // Panel that carries the leg-starter marker; -1 unless exactly one does (several markers = transition).
+  const starters = players.map((p, i) => (p.isLegStarter ? i : -1)).filter(i => i >= 0);
+
   return {
     mode,
     players,
     winnerTileVisible: !!winnerTileEl,
     winnerTilePanelIdx,
     activePlayerIndex,
+    legStarterIdx: starters.length === 1 ? starters[0] : -1,
   };
 }
 
@@ -228,14 +241,16 @@ function decidedBy(leg, side, scores) {
   return seen.length === scores.length && seen.every((s, k) => s === scores[k]);
 }
 
+// ASSUMPTION: each panel shows one block per completed leg; aligned from the oldest leg.
+const runningLeg = (players) => Math.max(0, ...players.map(p => p.completedLegs.length));
+
 // Completed visits only: { legs: [[scores per side]], current: [scores per side], curLeg }.
 function committedVisits(data) {
   const { players, winnerTileVisible, winnerTilePanelIdx, activePlayerIndex } = data;
-  // ASSUMPTION: each panel shows one block per completed leg; aligned from the oldest leg.
-  const curLeg = Math.max(0, ...players.map(p => p.completedLegs.length));
+  const curLeg = runningLeg(players);
   const legs = [];
   for (let l = 0; l < curLeg; l++) legs.push(players.map(p => p.completedLegs[l] || []));
-  dropStaleZeros(legs, data.mode.startScore);
+  dropStaleZeros(legs, data.mode.startScore, (l) => tracker.getLegStarter(l, players.length));
   const liveCounted = players.map(() => false);
   const completedWins = players.map((_, i) =>
     legs.filter(perSide => perSide[i].reduce((t, x) => t + x, 0) === data.mode.startScore).length);
@@ -279,7 +294,10 @@ function committedVisits(data) {
 // order makes this detectable: the loser has at most as many visits as the winner (exactly as many
 // if the loser started the leg, one fewer if the winner started; the starter alternates every leg).
 // A trailing 0 that exceeds that count is the placeholder and is removed.
-function dropStaleZeros(legs, startScore) {
+// The starter comes from the page's leg-starter marker (starterOf(leg) → 0-based side or null). Counts alone
+// cannot tell "loser started" from "winner started and the loser's last 0 is the placeholder" (real recording:
+// 8:8 visits); without a marker the first leg's counts decide and the starter alternates.
+function dropStaleZeros(legs, startScore, starterOf) {
   let starter = -1;
   legs.forEach((perSide, l) => {
     if (perSide.length !== 2) return;
@@ -287,7 +305,9 @@ function dropStaleZeros(legs, startScore) {
     if (w < 0) return;
     const o = 1 - w;
     const cw = perSide[w].length;
-    if (starter < 0) starter = perSide[o].length === cw ? o : w; // first leg: starter from the counts
+    const known = starterOf(l);
+    if (known !== null) starter = known;
+    else if (starter < 0) starter = perSide[o].length === cw ? o : w; // first leg: starter from the counts
     const allowed = starter === w ? cw - 1 : cw;
     const sc = perSide[o];
     if (sc.length === allowed + 1 && sc[sc.length - 1] === 0) perSide[o] = sc.slice(0, -1);
@@ -307,13 +327,39 @@ function sectorFor(label, score) {
   if (label === 'Bull') return score === 50 ? label : null;
   // Miss: the page labels it "Keine" (German UI), "None" in English.
   if (label === 'Keine' || label === 'None') return score === 0 ? 'None' : null;
+  // Unknown wording (the recordings so far contain no bullseye): these scores belong to exactly one sector.
+  if (score === 50) return 'Bull';
+  if (score === 25) return '25';
+  if (score === 0) return 'None';
   return null;
 }
 
 const dartKey = (leg, side, visit) => `${leg}:${side}:${visit}`;
 
-// Remember live darts of the running visit (active side or the WinnerTile winner's checkout).
+// The panel that is not up still shows the darts of its latest visit. A correction in the modal changes them
+// in place (the history score changes with them), so they are taken again, but only if they add up to that
+// visit. A bust (visit 0, not counted until the panel's next turn) is picked up by its marker.
+function observeWaiting(trk, data, c, i) {
+  const p = data.players[i];
+  const n = c.current[i].length;
+  if (c.liveCounted[i]) {
+    const sum = p.activeThrows.reduce((t, x) => t + x, 0);
+    if (p.activeThrows.length > 0 && sum === c.current[i][n - 1]) {
+      trk.observe(dartKey(c.curLeg, i, n - 1), p.activeThrows, p.activeSectors);
+    }
+  } else if (p.busted) {
+    const key = dartKey(c.curLeg, i, n);
+    if (p.activeThrows.length > 0) trk.observe(key, p.activeThrows, p.activeSectors);
+    trk.observeBust(key);
+  }
+}
+
+// Remember live darts of the running visit (active side or the WinnerTile winner's checkout), the
+// darts of the waiting sides' latest visits and the starter of the running leg.
 function observeDarts(trk, data, c) {
+  // The marker belongs to the leg the history shows as running (it flips together with the history).
+  // (poll() noted it in the current tracker already; a new match brings a fresh tracker that learns it here.)
+  if (data.legStarterIdx >= 0) trk.observeLegStarter(c.curLeg, data.legStarterIdx);
   if (data.winnerTileVisible && data.winnerTilePanelIdx >= 0) {
     const w = data.winnerTilePanelIdx;
     const k = c.current[w].length - 1;
@@ -325,25 +371,33 @@ function observeDarts(trk, data, c) {
   }
   const a = data.activePlayerIndex;
   if (a < 0) return;
+  data.players.forEach((_, i) => { if (i !== a) observeWaiting(trk, data, c, i); });
   // If the running visit already counts as the checkout, the throws belong to it, otherwise to the next.
   const k = c.current[a].length - (c.liveCounted[a] ? 1 : 0);
   trk.observe(dartKey(c.curLeg, a, k), data.players[a].activeThrows, data.players[a].activeSectors);
+  if (data.players[a].busted) trk.observeBust(dartKey(c.curLeg, a, k));
   // Only with a dart on screen: the marker has settled on the new thrower by then.
   if (data.players[a].activeThrows.length > 0) trk.observeThrower(dartKey(c.curLeg, a, k), data.players[a].activeName);
 }
 
-// ASSUMPTION: a bust appears in the history as score 0. Its darts do not sum to 0, fail the
-// sum check in buildMatch (visit without darts → detail_level visits); bust stays false.
+// Real recording (2026-12-09): a bust appears in the history as score 0 with the remainder unchanged, the
+// page shows "Überwurf" and only the darts up to the busting one. buildMatch recognises the bust from the
+// marker and from the darts; a visit whose darts are unknown keeps the whole match at detail_level visits.
 function observationLegs(c, trk) {
   const all = c.current.some(s => s.length > 0) ? [...c.legs, c.current] : c.legs;
-  return all.map((perSide, l) => ({
-    perSide: perSide.map((scores, i) => ({
-      scores,
-      darts: scores.map((_, k) => trk.get(dartKey(l, i, k))),
-      sectors: scores.map((_, k) => trk.getSectors(dartKey(l, i, k))),
-      throwers: scores.map((_, k) => trk.getThrower(dartKey(l, i, k))),
-    })),
-  }));
+  return all.map((perSide, l) => {
+    const s = trk.getLegStarter(l, perSide.length);
+    return {
+      starter: s === null ? null : s + 1,
+      perSide: perSide.map((scores, i) => ({
+        scores,
+        darts: scores.map((_, k) => trk.get(dartKey(l, i, k))),
+        sectors: scores.map((_, k) => trk.getSectors(dartKey(l, i, k))),
+        throwers: scores.map((_, k) => trk.getThrower(dartKey(l, i, k))),
+        busts: scores.map((_, k) => trk.isBust(dartKey(l, i, k))),
+      })),
+    };
+  });
 }
 
 function send(kind, match) {
@@ -457,6 +511,8 @@ function poll() {
   if (!ready) return;
   const data = extractGameData();
   if (!data) { emptyPolls = 0; return; }
+  // The starter marker is noted first: committedVisits() needs it to tell a leg's placeholder 0 from a real visit.
+  if (data.legStarterIdx >= 0) tracker.observeLegStarter(runningLeg(data.players), data.legStarterIdx);
   const c = committedVisits(data);
   // played_at is "before the first dart": note the time of the first dart while no visit is in the history yet.
   if (firstDartAt === null && countVisits(c) === 0 && data.players.some(p => p.activeThrows.length > 0)) firstDartAt = localIso();
@@ -466,7 +522,7 @@ function poll() {
   // Building happens only on a player change, WinnerTile, changed completed visits, names or mode.
   const sig = JSON.stringify([
     data.players.map(p => p.names), data.activePlayerIndex, data.winnerTileVisible,
-    data.winnerTilePanelIdx, data.mode, c.legs, c.current,
+    data.winnerTilePanelIdx, data.mode, c.legs, c.current, data.legStarterIdx,
   ]);
   if (sig === lastSig) {
     observeDarts(tracker, data, c);

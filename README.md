@@ -44,7 +44,13 @@ Manually:
 
 ## What is sent
 
-- Detail level `throws` if every visit contains darts, otherwise `visits`.
+- Detail level `throws` if every visit contains darts, otherwise `visits`. One visit without darts is enough for
+  `visits` (the protocol asks for darts on every visit at `throws`). A match joined in the middle therefore
+  stays at `visits`.
+- A bust (the page shows "Überwurf", the history keeps the visit as 0) is sent as `bust: true` with the darts up to the
+  busting one.
+- The starter of every leg is the one the page marks (`leg-starter`), also for earlier legs of a match joined later.
+  Without a marker it is derived from the visit counts.
 - `match.updated` after every visit.
 - `match.completed` at the end of the match.
 - `match.corrected` after a correction on the board.

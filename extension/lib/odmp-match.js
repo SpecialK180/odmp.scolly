@@ -31,8 +31,9 @@ function fits(counts, starter, nextSide, winnerSide) {
   return nextSide === null || pos(nextSide, starter, n) === rest;
 }
 
-// Starter (1-based) of a leg. Without a clear hint it rotates from the previous leg.
-function inferStarter(counts, nextSide, winnerSide, previousStarter) {
+// Starter (1-based) of a leg. `hint` is the starter the page itself marked: it is taken if the visit
+// counts allow it. Otherwise the counts decide; without a clear result it rotates from the previous leg.
+function inferStarter(counts, nextSide, winnerSide, previousStarter, hint) {
   const n = counts.length;
   const alternate = previousStarter === null || previousStarter === undefined ? 1 : (previousStarter % n) + 1;
   const ns = nextSide === undefined ? null : nextSide;
@@ -45,6 +46,7 @@ function inferStarter(counts, nextSide, winnerSide, previousStarter) {
   let candidates = find(ns);
   // nextSide can be one poll ahead of or behind the score: if it contradicts the counts, the counts alone apply.
   if (candidates.length === 0 && ns !== null) candidates = find(null);
+  if (isInt(hint) && candidates.includes(hint)) return hint;
   if (candidates.length === 1) return candidates[0];
   return alternate;
 }
@@ -62,12 +64,41 @@ function sectorsFit(sec, darts) {
     sec.every((x, k) => sectorValue(x) === darts[k]);
 }
 
+const validScores = (darts) => Array.isArray(darts) && darts.length >= 1 && darts.length <= 3 &&
+  darts.every((d) => isInt(d) && d >= 0 && d <= 60);
+
 // Darts of a visit if they fit the visit, otherwise null.
+// Fewer than 3 darts that already add up to a scoring visit: the darts not seen scored nothing (misses
+// are shown late or not at all), so the visit is completed with zeros. A 0 visit is not completed this way:
+// it could just as well be a bust whose busting dart was not seen.
 function validDarts(darts, score, checkout) {
-  if (!Array.isArray(darts) || darts.length < 1 || darts.length > 3) return null;
-  if (!checkout && darts.length !== 3) return null;
-  if (!darts.every((d) => isInt(d) && d >= 0 && d <= 60)) return null;
-  return sum(darts) === score ? darts : null;
+  if (!validScores(darts) || sum(darts) !== score) return null;
+  if (darts.length === 3 || checkout) return darts;
+  return score > 0 ? darts.concat(new Array(3 - darts.length).fill(0)) : null;
+}
+
+// Does a dart that leaves `rest` end the visit as a bust? null if the sector is needed to tell and unknown.
+function busts(rest, out, sector) {
+  if (rest < 0) return true;
+  if (out !== 'straight' && rest === 1) return true;
+  if (rest > 0 || out === 'straight') return false;
+  if (typeof sector !== 'string') return null;
+  const double = sector[0] === 'D' || sector === 'Bull';
+  return out === 'double' ? !double : !(double || sector[0] === 'T');
+}
+
+// Darts of a 0 visit if they are a bust: the visit ends with the first dart that busts, which must be the
+// last one listed. Darts of a bust do not add up to the score (each is listed with what it would have scored).
+function bustDarts(darts, sectors, before, out) {
+  if (!validScores(darts)) return null;
+  let rest = before;
+  for (let k = 0; k < darts.length; k++) {
+    rest -= darts[k];
+    const b = busts(rest, out, Array.isArray(sectors) ? sectors[k] : null);
+    if (b === null) return null;
+    if (b) return k === darts.length - 1 ? darts : null;
+  }
+  return null;
 }
 
 function buildSides(sides) {
@@ -101,6 +132,9 @@ function buildLeg(leg, idx, obs, n, previousStarter, isLast) {
   const darts = perSide.map((p) => (p && Array.isArray(p.darts) ? p.darts : []));
   const sectors = perSide.map((p) => (p && Array.isArray(p.sectors) ? p.sectors : []));
   const throwers = perSide.map((p) => (p && Array.isArray(p.throwers) ? p.throwers : []));
+  const marked = perSide.map((p) => (p && Array.isArray(p.busts) ? p.busts : []));
+  // Starter (1-based) the page marked for this leg, if any.
+  const hint = leg && isInt(leg.starter) && leg.starter >= 1 && leg.starter <= n ? leg.starter : null;
   let winner = null;
   for (let i = 0; i < n; i++) {
     let rem = obs.startScore;
@@ -117,7 +151,7 @@ function buildLeg(leg, idx, obs, n, previousStarter, isLast) {
     }
   }
   const counts = scores.map((s) => s.length);
-  const starter = inferStarter(counts, isLast && winner === null ? obs.nextSide : null, winner, previousStarter);
+  const starter = inferStarter(counts, isLast && winner === null ? obs.nextSide : null, winner, previousStarter, hint);
 
   // In rotation from the starter; the checkout always comes last (only it reaches 0).
   const visits = [];
@@ -129,14 +163,30 @@ function buildLeg(leg, idx, obs, n, previousStarter, isLast) {
       const i = (starter - 1 + p) % n;
       if (r >= counts[i]) continue;
       const score = scores[i][r];
+      const before = rems[i];
       rems[i] -= score;
       const isCheckout = rems[i] === 0;
-      const d = validDarts(darts[i][r], score, isCheckout);
-      const v = { side: i + 1, score, remaining: rems[i], bust: false, darts_thrown: isCheckout && d ? d.length : 3 };
+      const seen = darts[i][r];
+      let d = validDarts(seen, score, isCheckout);
+      let bust = false;
+      if (score === 0) {
+        // A bust is a 0 visit. The page says so itself ("Überwurf"); otherwise the darts show it.
+        // Darts of a bust are only used if they really bust (otherwise they may lack the busting dart).
+        const bd = bustDarts(seen, sectors[i][r], before, obs.out);
+        const said = marked[i][r] === true;
+        bust = bd !== null || said;
+        // Marked but the darts do not show the busting dart: the darts are incomplete, drop them.
+        d = bd !== null ? bd : (said ? null : d);
+      }
+      const v = { side: i + 1, score, remaining: rems[i], bust, darts_thrown: isCheckout && d ? d.length : 3 };
       Object.defineProperty(v, '_darts', { value: d, enumerable: false });
       Object.defineProperty(v, '_thrower', { value: throwers[i][r] === undefined ? null : throwers[i][r], enumerable: false });
       // Sectors only if complete and matching the darts one by one (e.g. T20 = 60).
-      const sec = d ? sectors[i][r] : null;
+      // Darts completed with misses get the sector None.
+      let sec = d ? sectors[i][r] : null;
+      if (Array.isArray(sec) && Array.isArray(seen) && d && d.length > seen.length && sec.length === seen.length) {
+        sec = sec.concat(new Array(d.length - seen.length).fill('None'));
+      }
       Object.defineProperty(v, '_sectors', { value: sectorsFit(sec, d) ? sec : null, enumerable: false });
       if (isCheckout) checkout = v; else visits.push(v);
     }

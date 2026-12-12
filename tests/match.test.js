@@ -355,3 +355,152 @@ test('singles: no player on visits', () => {
   const r = buildMatch({ ...doublesObs([[], []]), sides: [{ names: ['A'] }, { names: ['B'] }] });
   assert.ok(r.match.legs[0].visits.every((v) => v.player === undefined));
 });
+
+// ---- Leg starter hint from the page's marker, bust, padded misses (real recording 2026-12-09) ----
+
+test('inferStarter: a hint that fits the counts decides between equally possible starters', () => {
+  assert.equal(inferStarter([0, 0], null, null, null, 2), 2);
+  assert.equal(inferStarter([0, 0], null, null, 2, 2), 2, 'hint beats the rotation');
+  assert.equal(inferStarter([2, 2], null, null, null, 1), 1);
+});
+
+test('inferStarter: a hint that contradicts the counts is ignored', () => {
+  // [3, 2] with winner 1: only side 1 can have begun.
+  assert.equal(inferStarter([3, 2], null, 1, null, 2), 1);
+  assert.equal(inferStarter([3, 3], null, 1, null, 1), 2);
+});
+
+test('buildMatch: starter hint of a leg is used when the counts allow it', () => {
+  const leg = { starter: 2, perSide: [{ scores: [], darts: [] }, { scores: [], darts: [] }] };
+  const m = built(obs({ legs: [leg] }));
+  assert.equal(m.legs[0].starter_side, 2);
+});
+
+// 101, double out. Side 1 begins: 60, bust at 41, then 41 checkout. Side 2: 45, 26.
+function bustLeg(busted, extra = {}) {
+  return { perSide: [
+    { scores: [60, 0, 41], darts: [[20, 20, 20], busted, [1, 20, 20]], ...(extra.p1 || {}) },
+    { scores: [45, 26], darts: [[15, 15, 15], [6, 10, 10]], ...(extra.p2 || {}) },
+  ] };
+}
+const obs101 = (legs) => obs({ startScore: 101, legsToWin: 1, legs });
+
+function bustVisit(m) {
+  return m.legs[0].visits[2];
+}
+
+test('bust: a dart beyond the remainder ends the visit, bust=true, score 0, 3 darts thrown', () => {
+  const m = built(obs101([bustLeg([60])]));
+  assertValid(m);
+  assert.equal(m.detail_level, 'throws');
+  assert.deepEqual(bustVisit(m), { side: 1, score: 0, remaining: 41, bust: true, darts_thrown: 3, darts: [{ score: 60 }] });
+});
+
+test('bust: the busting dart can be the second or third one, earlier darts count', () => {
+  const second = built(obs101([bustLeg([20, 36])]));
+  assertValid(second);
+  assert.deepEqual(bustVisit(second).darts, [{ score: 20 }, { score: 36 }]);
+  assert.equal(bustVisit(second).bust, true);
+  const third = built(obs101([bustLeg([0, 0, 60])]));
+  assertValid(third);
+  assert.equal(bustVisit(third).bust, true);
+});
+
+test('bust: exactly 1 left with double out is a bust', () => {
+  const m = built(obs101([bustLeg([20, 20])]));
+  assertValid(m);
+  assert.equal(bustVisit(m).bust, true);
+  assert.deepEqual(bustVisit(m).darts, [{ score: 20 }, { score: 20 }]);
+});
+
+test('bust: exactly 1 left is no bust with straight out', () => {
+  const r = buildMatch({ ...obs101([bustLeg([20, 20])]), out: 'straight' });
+  assert.equal(r.error, undefined);
+  assert.equal(bustVisit(r.match).bust, false);
+  assert.equal(r.match.detail_level, 'visits', 'darts of a 0 visit that do not sum to 0 and are no bust are unusable');
+});
+
+test('bust: 0 reached without a double is a bust, needs the sector to be sure', () => {
+  const single = built(obs101([bustLeg([20, 21], { p1: { sectors: [['S20', 'S20', 'S20'], ['S20', 'T7'], ['S1', 'S20', 'S20']] } })]));
+  // 41 - 20 = 21 left, T7 = 21 finishes on a treble → bust with double out
+  assert.equal(bustVisit(single).bust, true);
+  assert.deepEqual(bustVisit(single).darts, [{ score: 20, sector: 'S20' }, { score: 21, sector: 'T7' }]);
+  const unknown = built(obs101([bustLeg([20, 21])]));
+  assert.equal(unknown.detail_level, 'visits', 'without the sector a finishing dart cannot be judged');
+  assert.equal(bustVisit(unknown).bust, false);
+});
+
+test('bust: the visit that checks out on a double is no bust', () => {
+  const m = built(obs101([bustLeg([60])]));
+  const checkout = m.legs[0].visits.at(-1);
+  assert.equal(checkout.bust, false);
+  assert.equal(checkout.remaining, 0);
+});
+
+test('bust: darts after the busting dart or no bust at all keep the visit without darts', () => {
+  const after = built(obs101([bustLeg([60, 0, 0])]));
+  assert.equal(after.detail_level, 'visits');
+  assert.equal(bustVisit(after).bust, false);
+  const none = built(obs101([bustLeg([10, 10, 10])]));
+  assert.equal(none.detail_level, 'visits');
+  const misses = built(obs101([bustLeg([0, 0, 0])]));
+  assert.equal(misses.detail_level, 'throws', 'three misses are a valid 0 visit');
+  assert.equal(bustVisit(misses).bust, false);
+});
+
+test('bust: the page\'s own bust marker sets bust even if the darts are unknown', () => {
+  const m = built(obs101([bustLeg(null, { p1: { busts: [false, true, false] } })]));
+  assertValid(m);
+  assert.equal(m.detail_level, 'visits');
+  assert.equal(bustVisit(m).bust, true);
+  assert.equal(bustVisit(m).darts_thrown, 3);
+  assert.ok(!('darts' in bustVisit(m)));
+});
+
+test('bust: marker and darts that show the bust together, darts need not add up (1–3 darts)', () => {
+  const m = built(obs101([bustLeg([60], { p1: { busts: [false, true, false] } })]));
+  assertValid(m);
+  assert.equal(m.detail_level, 'throws');
+  assert.deepEqual(bustVisit(m).darts, [{ score: 60 }]);
+});
+
+test('bust: marker but darts that do not bust (busting dart never seen) → bust stays, darts are dropped', () => {
+  const m = built(obs101([bustLeg([17], { p1: { busts: [false, true, false] } })]));
+  assertValid(m);
+  assert.equal(bustVisit(m).bust, true);
+  assert.equal(m.detail_level, 'visits');
+  assert.ok(!('darts' in bustVisit(m)));
+});
+
+test('bust marker on a visit that scored points is ignored', () => {
+  const m = built(obs101([bustLeg([60], { p1: { busts: [true, true, false] } })]));
+  assert.equal(m.legs[0].visits[0].bust, false);
+});
+
+test('missed last darts: fewer than 3 darts whose sum equals the score are completed with misses', () => {
+  const leg = { perSide: [
+    { scores: [40, 41], darts: [[20, 20], [1, 20, 20]], sectors: [['S20', 'S20'], null] },
+    { scores: [45], darts: [[15, 15, 15]] },
+  ] };
+  const m = built(obs101([leg]));
+  assertValid(m);
+  assert.equal(m.detail_level, 'throws');
+  assert.deepEqual(m.legs[0].visits[0].darts, [
+    { score: 20, sector: 'S20' }, { score: 20, sector: 'S20' }, { score: 0, sector: 'None' },
+  ]);
+  assert.equal(m.legs[0].visits[0].darts_thrown, 3);
+});
+
+test('missed last darts: without sectors the padded darts carry none, a short dart list that does not add up stays unusable', () => {
+  const leg = { perSide: [
+    { scores: [40, 41], darts: [[20, 20], [1, 20, 20]] },
+    { scores: [45], darts: [[15, 15, 15]] },
+  ] };
+  const m = built(obs101([leg]));
+  assert.deepEqual(m.legs[0].visits[0].darts, [{ score: 20 }, { score: 20 }, { score: 0 }]);
+  const bad = { perSide: [
+    { scores: [60, 41], darts: [[20, 20], [1, 20, 20]] },
+    { scores: [45], darts: [[15, 15, 15]] },
+  ] };
+  assert.equal(built(obs101([bad])).detail_level, 'visits');
+});

@@ -1,7 +1,7 @@
 // Replays a snapshot recording of the extension (popup -> Record -> Download as JSON)
 // through extension/content.js and shows which ODMP events the extension would send.
 //
-//   node replay.mjs <snapshots.json> [--out events.json] [--polls N]
+//   node replay.mjs <snapshots.json> [--out events.json] [--polls N] [--coverage]
 //
 // For each snapshot the recorded HTML is loaded into a jsdom document and the poll is
 // triggered N times (default 1). The state of content.js (leg detection, session) is kept
@@ -20,7 +20,7 @@ const OPTS = ['out', 'polls'];
 const opt = (name, def) => { const i = args.indexOf('--' + name); return i >= 0 ? args[i + 1] : def; };
 const file = args.find((a, i) => !a.startsWith('--') && !OPTS.includes(args[i - 1]?.replace(/^--/, '')));
 if (!file) {
-  console.error('Usage: node replay.mjs <snapshots.json> [--out events.json] [--polls N]');
+  console.error('Usage: node replay.mjs <snapshots.json> [--out events.json] [--polls N] [--coverage]');
   process.exit(1);
 }
 const polls = Math.max(1, Number(opt('polls', 1)) || 1);
@@ -119,6 +119,44 @@ for (const { snap, kind, match } of events) {
   }
 }
 console.log(`\n${events.length - invalid}/${events.length} events valid`);
+
+// --- Coverage of the snapshot checklist -----------------------
+if (args.includes('--coverage')) {
+  const last = new Map();
+  for (const { kind, match } of events) last.set(match.match_id, { kind, match });
+  const matches = [...last.values()].map((e) => e.match);
+  const throwsLevel = matches.filter((m) => m.detail_level === 'throws');
+  const visits = throwsLevel.flatMap((m) => m.legs.flatMap((l) => l.visits));
+  const darts = visits.flatMap((v) => v.darts ?? []);
+  const count = (pred) => darts.filter((d) => pred(d.sector ?? '')).length;
+  const distinct = (re) => new Set(darts.map((d) => d.sector).filter((s) => re.test(s ?? ''))).size;
+  const finished = matches.filter((m) => m.result.outcome === 'won');
+  const alternating = finished.filter((m) => m.legs.every((l, i) => i === 0 || l.starter_side !== m.legs[i - 1].starter_side));
+  // A bust's rest after its last dart: below 0 = over the rest, 1 = rest 1, 0 = 0 without a double.
+  const bustRest = (v) => v.remaining - v.darts.reduce((t, d) => t + d.score, 0);
+  const busts = visits.filter((v) => v.bust && v.darts);
+  const checkouts = visits.filter((v) => v.remaining === 0);
+  const line = (label, n, note = '') => console.log(`  ${n > 0 ? 'ok     ' : 'MISSING'}  ${label}: ${n}${note ? '  ' + note : ''}`);
+
+  console.log('\nCoverage');
+  console.log(`  ${matches.length} matches (${finished.length} finished), ${throwsLevel.length} at detail level throws`
+    + (matches.length > throwsLevel.length ? ' (matches joined in the middle or with a visit without darts stay at visits)' : ''));
+  line('matches with the starter alternating every leg', alternating.length, `of ${finished.length} finished`);
+  line('rematches (more than one match)', matches.length - 1);
+  line('Bull (50)', count((s) => s === 'Bull'));
+  line('25', count((s) => s === '25'));
+  line('misses (None)', count((s) => s === 'None'));
+  line('different doubles', distinct(/^D/), '(of 20)');
+  line('different trebles', distinct(/^T/), '(of 20)');
+  line('bust over the rest', busts.filter((v) => bustRest(v) < 0).length);
+  line('bust on rest 1', busts.filter((v) => bustRest(v) === 1).length);
+  line('bust on 0 without a double', busts.filter((v) => bustRest(v) === 0).length);
+  line('checkout with 1 dart', checkouts.filter((v) => v.darts_thrown === 1).length);
+  line('checkout with 2 darts', checkouts.filter((v) => v.darts_thrown === 2).length);
+  line('checkout with Bull', checkouts.filter((v) => v.darts.at(-1).sector === 'Bull').length);
+  line('corrected events', events.filter((e) => e.kind === 'corrected').length);
+  console.log('  not detectable here: darts outside the board (look like None), dart positions (page shows mm only in the bull throw)');
+}
 
 const outFile = opt('out');
 if (outFile) {

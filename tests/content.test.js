@@ -775,3 +775,165 @@ test('rematch: played_at is the first dart, not the first finished visit', async
   assert.notEqual(m.match_id, first, 'a new match is expected');
   assert.ok(Date.parse(m.played_at) <= t0 + 1000, `played_at ${m.played_at} is after the first dart`);
 });
+
+// ---- Real recordings 2026-12-09: leg-starter marker, bust, corrected visit of the waiting player, Bull label ----
+
+const lastMatch = (env) => env.events[env.events.length - 1].match;
+const sideScores = (leg, side) => leg.visits.filter((v) => v.side === side).map((v) => v.score);
+
+// Leg 1 is over (Anna 60, 41 = 101), Ben has an extra trailing 0. Ben starts leg 2.
+const LEG1_DONE = {
+  active: 1,
+  panels: [
+    P('Anna', [[60, 41], [cur(0)]], { wonLegs: 1 }),
+    P('Ben', [[45, 0], [cur(0)]], { throws: [], legStarter: true }),
+  ],
+};
+
+test('leg starter marker: the observed starter of leg 1 resolves the loser\'s trailing placeholder 0', async () => {
+  const env = await load();
+  env.show({ active: 0, panels: [P('Anna', [[cur(0)]], { throws: [], legStarter: true }), P('Ben', [[cur(0)]])] });
+  env.show(LEG1_DONE);
+  assertValid(env.events);
+  const m = lastMatch(env);
+  // Counts 2/2 alone cannot tell "Ben began" from "Anna began and Ben's 0 is the placeholder": the marker says Anna.
+  assert.equal(m.legs[0].starter_side, 1);
+  assert.deepEqual(sideScores(m.legs[0], 2), [45]);
+});
+
+test('leg starter marker: seen only in leg 2 (e.g. after a reload), earlier legs rotate from it', async () => {
+  const env = await load();
+  env.show(LEG1_DONE);
+  assertValid(env.events);
+  const m = lastMatch(env);
+  assert.equal(m.legs[0].starter_side, 1);
+  assert.deepEqual(sideScores(m.legs[0], 2), [45]);
+});
+
+test('leg starter marker: survives a reload with the same storage', async () => {
+  const first = await load();
+  first.show({ active: 0, panels: [P('Anna', [[cur(0)]], { throws: [], legStarter: true }), P('Ben', [[cur(0)]])] });
+  const env = await load(first.storage);
+  env.show(LEG1_DONE);
+  assert.deepEqual(sideScores(lastMatch(env).legs[0], 2), [45]);
+});
+
+test('leg starter marker: without a marker the counts decide as before', async () => {
+  const env = await load();
+  env.show({ ...LEG1_DONE, panels: [LEG1_DONE.panels[0], { ...LEG1_DONE.panels[1], legStarter: false }] });
+  const m = lastMatch(env);
+  assert.equal(m.legs[0].starter_side, 2);
+  assert.deepEqual(sideScores(m.legs[0], 2), [45, 0]);
+});
+
+test('leg starter marker: two markers at once are ignored', async () => {
+  const env = await load();
+  env.show({ ...LEG1_DONE, panels: [{ ...LEG1_DONE.panels[0], legStarter: true }, LEG1_DONE.panels[1]] });
+  const m = lastMatch(env);
+  assert.equal(m.legs[0].starter_side, 2);
+});
+
+// Anna 60 [20,20,20], Ben 45 [15,15,15], then Anna throws T20 on 41 → bust. Ben 26, Anna is up again.
+function bustStates(busted) {
+  const darts = { throws: [60], sectors: ['T20'], busted };
+  return [
+    S.start, S.annaDart3, S.benUp, S.benDart3, S.annaUp2,
+    { active: 0, panels: [P('Anna', [[60, cur(0)]], darts), P('Ben', [[45, cur(0)]])] },
+    { active: 1, panels: [P('Anna', [[60, cur(0)]], darts), P('Ben', [[45, cur(0)]], { throws: [] })] },
+    { active: 1, panels: [P('Anna', [[60, cur(0)]], darts), P('Ben', [[45, cur(26)]], { throws: [6, 10, 10] })] },
+    { active: 0, panels: [P('Anna', [[60, 0, cur(0)]], { throws: [] }), P('Ben', [[45, 26, cur(0)]])] },
+  ];
+}
+
+for (const marker of [true, false]) {
+  test(`bust (${marker ? 'page marker "Überwurf"' : 'arithmetic only'}): visit 0 with the busting dart, remaining unchanged`, async () => {
+    const env = await load();
+    for (const s of bustStates(marker)) env.show(s);
+    assertValid(env.events);
+    const m = lastMatch(env);
+    assert.equal(m.detail_level, 'throws');
+    const v = m.legs[0].visits[2];
+    assert.deepEqual(v, {
+      side: 1, score: 0, remaining: 41, bust: true, darts_thrown: 3, darts: [{ score: 60, sector: 'T20' }],
+    });
+    assert.deepEqual(m.legs[0].visits.map((x) => [x.side, x.score]), [[1, 60], [2, 45], [1, 0], [2, 26]]);
+  });
+}
+
+test('bust: the marker alone marks the visit even if the busting dart was never seen', async () => {
+  const env = await load();
+  const states = bustStates(true);
+  // Anna's bust is only ever shown with the marker, never with its darts.
+  states[5] = { active: 0, panels: [P('Anna', [[60, cur(0)]], { throws: [], busted: true }), P('Ben', [[45, cur(0)]])] };
+  states[6] = { active: 1, panels: [P('Anna', [[60, cur(0)]], { throws: [], busted: true }), P('Ben', [[45, cur(0)]], { throws: [] })] };
+  states[7] = { active: 1, panels: [P('Anna', [[60, cur(0)]], { throws: [], busted: true }), P('Ben', [[45, cur(26)]], { throws: [6, 10, 10] })] };
+  for (const s of states) env.show(s);
+  assertValid(env.events);
+  const m = lastMatch(env);
+  assert.equal(m.detail_level, 'visits');
+  assert.equal(m.legs[0].visits[2].bust, true);
+});
+
+test('three misses are a plain 0 visit, not a bust', async () => {
+  const env = await load();
+  const miss = { throws: [0, 0, 0], sectors: ['Keine', 'Keine', 'Keine'] };
+  const states = [
+    S.start, S.annaDart3, S.benUp, S.benDart3, S.annaUp2,
+    { active: 0, panels: [P('Anna', [[60, cur(0)]], miss), P('Ben', [[45, cur(0)]])] },
+    { active: 1, panels: [P('Anna', [[60, cur(0)]], miss), P('Ben', [[45, cur(0)]], { throws: [] })] },
+    { active: 1, panels: [P('Anna', [[60, cur(0)]], miss), P('Ben', [[45, cur(26)]], { throws: [6, 10, 10] })] },
+    { active: 0, panels: [P('Anna', [[60, 0, cur(0)]], { throws: [] }), P('Ben', [[45, 26, cur(0)]])] },
+  ];
+  for (const s of states) env.show(s);
+  assertValid(env.events);
+  const v = lastMatch(env).legs[0].visits[2];
+  assert.equal(v.bust, false);
+  assert.deepEqual(v.darts.map((d) => d.sector), ['None', 'None', 'None']);
+});
+
+test('correction of the visit of the player who is no longer up: corrected darts replace the old ones', async () => {
+  const env = await load();
+  const anna = (extra, score = 60) => P('Anna', [[cur(score)]], extra);
+  env.show(S.start);
+  env.show(S.annaDart3);
+  // Ben is up; Anna's panel still shows her darts and her visit as the latest (real page).
+  env.show({ active: 1, panels: [anna({ throws: [20, 20, 20] }), P('Ben', [[cur(0)]], { throws: [] })] });
+  // Correction in the modal: third dart T20 instead of S20 ... only the waiting panel changes.
+  env.show({ active: 1, panels: [anna({ throws: [20, 60, 0], sectors: ['S20', 'T20', 'Keine'] }, 80), P('Ben', [[cur(0)]], { throws: [] })] });
+  env.show({ active: 1, panels: [anna({ throws: [20, 60, 0], sectors: ['S20', 'T20', 'Keine'] }, 80), P('Ben', [[cur(45)]], { throws: [15, 15, 15] })] });
+  assertValid(env.events);
+  const m = lastMatch(env);
+  assert.equal(m.detail_level, 'throws');
+  assert.deepEqual(m.legs[0].visits[0], {
+    side: 1, score: 80, remaining: 21, bust: false, darts_thrown: 3,
+    darts: [{ score: 20, sector: 'S20' }, { score: 60, sector: 'T20' }, { score: 0, sector: 'None' }],
+  });
+});
+
+test('waiting panel whose darts do not add up to its latest visit is not taken as that visit\'s darts', async () => {
+  const env = await load();
+  env.show(S.start);
+  env.show(S.annaDart3);
+  env.show({ active: 1, panels: [P('Anna', [[cur(60)]], { throws: [20, 20, 20] }), P('Ben', [[cur(0)]], { throws: [] })] });
+  // Stale or half-rendered throws of the waiting panel (sum 45 ≠ 60) must not overwrite the remembered ones.
+  env.show({ active: 1, panels: [P('Anna', [[cur(60)]], { throws: [15, 15, 15] }), P('Ben', [[cur(0)]], { throws: [] })] });
+  env.show({ active: 1, panels: [P('Anna', [[cur(60)]], { throws: [15, 15, 15] }), P('Ben', [[cur(45)]], { throws: [15, 15, 15] })] });
+  assertValid(env.events);
+  assert.deepEqual(lastMatch(env).legs[0].visits[0].darts, [{ score: 20 }, { score: 20 }, { score: 20 }]);
+});
+
+test('sectors: Bull is recognised whatever the page calls the bullseye, other unknown labels drop the sectors', async () => {
+  const env = await load();
+  env.show(S.start);
+  env.show({ active: 0, panels: [P('Anna', [[cur(50)]], { throws: [50, 0, 0], sectors: ['Bullseye', 'Keine', 'Keine'] }), P('Ben', [[cur(0)]])] });
+  env.show({ active: 1, panels: [P('Anna', [[50, cur(0)]]), P('Ben', [[cur(0)]], { throws: [] })] });
+  assertValid(env.events);
+  assert.deepEqual(lastMatch(env).legs[0].visits[0].darts, [
+    { score: 50, sector: 'Bull' }, { score: 0, sector: 'None' }, { score: 0, sector: 'None' },
+  ]);
+  const env2 = await load();
+  env2.show(S.start);
+  env2.show({ active: 0, panels: [P('Anna', [[cur(20)]], { throws: [20, 0, 0], sectors: ['Foo', 'Keine', 'Keine'] }), P('Ben', [[cur(0)]])] });
+  env2.show({ active: 1, panels: [P('Anna', [[20, cur(0)]]), P('Ben', [[cur(0)]], { throws: [] })] });
+  assert.deepEqual(lastMatch(env2).legs[0].visits[0].darts, [{ score: 20 }, { score: 0 }, { score: 0 }]);
+});

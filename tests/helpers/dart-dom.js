@@ -15,6 +15,8 @@
 //     wonLegs: 0,
 //     throws: [20, 20] | null   (null = no throwActive element),
 //     sectors: ['S20', 'Keine']  optional sector labels for throws (default: dart number),
+//     legStarter: true   this panel carries the leg-starter marker,
+//     busted: true       the panel shows the bust status ("Überwurf"),
 //     legs: [[60, 41], [26, cur(0)]]   chronological; number = visit, cur(n) = isCurrent visit
 //   }]
 // }
@@ -56,8 +58,16 @@ function panelHtml(p, i, state) {
   const throws = p.throws
     ? `<dl class="styles_throwActive__${h()}">${p.throws.map((t, k) => `<div><dd><span>${t}</span></dd><dt>${p.sectors ? `<span>${p.sectors[k]}</span>` : k + 1}</dt></div>`).join('')}</dl>`
     : '';
+  // Real recording (2026-12-09): the starter of the running leg carries this marker next to the nickname;
+  // a bust shows "Überwurf" in the status area of the panel (history keeps the visit as 0).
+  const starter = p.legStarter
+    ? `<div class="styles_legStarter__${h()}"><div class="styles_legStarter__${h()}" data-label="leg-starter" aria-label="leg-starter"></div></div>`
+    : '';
+  const busted = p.busted
+    ? `<div class="styles_statusInfoContainer__${h()}"><div class="styles_statusInfoBusted__${h()} styles_isBusted__${h()}"><span>Überwurf</span></div></div>`
+    : '';
   const cls = `styles_playerTab__${h()}` + (state.active === i ? ` styles_isActive__${h()}` : '');
-  return `<li class="${cls}">${names}${counter}${legsStat}${throws}${historyHtml(p.legs || [], horizontal)}</li>`;
+  return `<li class="${cls}">${names}${starter}${counter}${busted}${legsStat}${throws}${historyHtml(p.legs || [], horizontal)}</li>`;
 }
 
 function renderDartPage(state) {

@@ -1,8 +1,5 @@
 # ODMP Dart Bridge
 
-**Exception until the first release:** the version stays at `1.0.0`, do not bump it.
-The three places must still be equal. After the first release the rule below applies again.
-
 On **every** change to files in `extension/`, the `version` in
 `extension/manifest.json` must be bumped in the same commit
 (bugfix → patch, new feature → minor). Enter the same version in `CONTENT_VERSION`

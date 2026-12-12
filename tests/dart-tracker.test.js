@@ -138,3 +138,49 @@ test('thrower: latest observation wins, survives snapshot/restore, resetAll clea
   t.resetAll();
   assert.equal(t.getThrower('0:0:0'), null);
 });
+
+test('leg starter: direct observation wins, other legs rotate from the nearest observed one', () => {
+  const t = createDartTracker();
+  assert.equal(t.getLegStarter(0, 2), null);
+  t.observeLegStarter(1, 1);
+  assert.equal(t.getLegStarter(1, 2), 1);
+  assert.equal(t.getLegStarter(0, 2), 0, 'previous leg: the other side');
+  assert.equal(t.getLegStarter(2, 2), 0);
+  assert.equal(t.getLegStarter(3, 2), 1);
+  // three sides rotate through all of them
+  assert.equal(t.getLegStarter(2, 3), 2);
+  assert.equal(t.getLegStarter(0, 3), 0);
+  // a direct observation beats the rotation
+  t.observeLegStarter(2, 1);
+  assert.equal(t.getLegStarter(2, 2), 1);
+  assert.equal(t.getLegStarter(3, 2), 0, 'nearest observed leg is now 2');
+});
+
+test('leg starter: latest observation of a leg wins, invalid values are ignored', () => {
+  const t = createDartTracker();
+  t.observeLegStarter(0, 0);
+  t.observeLegStarter(0, 1);
+  assert.equal(t.getLegStarter(0, 2), 1);
+  t.observeLegStarter(0, -1);
+  t.observeLegStarter(0, 1.5);
+  t.observeLegStarter(-1, 0);
+  t.observeLegStarter('x', 0);
+  assert.equal(t.getLegStarter(0, 2), 1);
+  assert.equal(t.getLegStarter(0, 1), null, 'a side outside the number of sides is not usable');
+});
+
+test('leg starter and bust survive snapshot/restore, are no dart sequences, resetAll clears', () => {
+  const t = createDartTracker();
+  t.observeLegStarter(2, 1);
+  t.observeBust('0:0:1');
+  const u = createDartTracker();
+  u.restore(JSON.parse(JSON.stringify(t.snapshot())));
+  assert.equal(u.getLegStarter(2, 2), 1);
+  assert.equal(u.isBust('0:0:1'), true);
+  assert.equal(u.isBust('0:0:2'), false);
+  assert.equal(u.get('0:0:1'), null);
+  assert.equal(u.get('ldr:2'), null);
+  t.resetAll();
+  assert.equal(t.getLegStarter(2, 2), null);
+  assert.equal(t.isBust('0:0:1'), false);
+});
