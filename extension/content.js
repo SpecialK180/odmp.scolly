@@ -1,7 +1,7 @@
 // Version of this code (= "version" in manifest.json, update together on every bump).
 // Hard-wired instead of getManifest(): this shows in the popup which code
 // is really running, even if Chrome still runs old code after an update.
-const CONTENT_VERSION = '1.1.0';
+const CONTENT_VERSION = '1.1.1';
 
 // Content script: reads the page DOM, rebuilds the complete ODMP match from the history
 // on every relevant change and reports it to the background ({type:'ODMP_EVENT', kind, match}).
@@ -289,29 +289,52 @@ function committedVisits(data) {
   return { legs, current, curLeg, liveCounted };
 }
 
-// Leg-transition quirk (duels): the new leg's placeholder (score 0) briefly lands as an extra
-// trailing visit in the block of the leg just finished, for the side that lost it. The throwing
-// order makes this detectable: the loser has at most as many visits as the winner (exactly as many
-// if the loser started the leg, one fewer if the winner started; the starter alternates every leg).
+// Leg-transition quirk (duels and trials): the new leg's placeholder (score 0) briefly lands as an extra
+// trailing visit in the block of the leg just finished, for the side that starts the next leg. The throwing
+// order makes this detectable: in rotation order from the leg's starter, a side thrown before or at the winner
+// has as many visits as the winner, a side after the winner one fewer (duel: the loser has as many visits as the
+// winner if it started the leg, else one fewer; the starter rotates every leg).
 // A trailing 0 that exceeds that count is the placeholder and is removed.
 // The starter comes from the page's leg-starter marker (starterOf(leg) → 0-based side or null). Counts alone
 // cannot tell "loser started" from "winner started and the loser's last 0 is the placeholder" (real recording:
-// 8:8 visits); without a marker the first leg's counts decide and the starter alternates.
+// 8:8 visits); without a marker the first leg's counts decide (fewest removals) and the starter rotates.
 function dropStaleZeros(legs, startScore, starterOf) {
   let starter = -1;
   legs.forEach((perSide, l) => {
-    if (perSide.length !== 2) return;
+    const n = perSide.length;
+    if (n < 2) return;
     const w = perSide.findIndex(sc => sc.reduce((t, x) => t + x, 0) === startScore);
     if (w < 0) return;
-    const o = 1 - w;
     const cw = perSide[w].length;
+    const allowedFor = (s, i) => ((i - s + n) % n <= (w - s + n) % n ? cw : cw - 1);
+    const excess = (s, i) => perSide[i].length - allowedFor(s, i);
     const known = starterOf(l);
     if (known !== null) starter = known;
-    else if (starter < 0) starter = perSide[o].length === cw ? o : w; // first leg: starter from the counts
-    const allowed = starter === w ? cw - 1 : cw;
-    const sc = perSide[o];
-    if (sc.length === allowed + 1 && sc[sc.length - 1] === 0) perSide[o] = sc.slice(0, -1);
-    starter = 1 - starter;
+    else if (starter < 0) {
+      // First leg without a marker: the starter whose order needs the fewest removals (and no side too short/long).
+      let best = -1;
+      let bestCost = Infinity;
+      for (let s = 0; s < n; s++) {
+        let cost = 0;
+        let fits = true;
+        for (let i = 0; i < n; i++) {
+          if (i === w) continue;
+          const e = excess(s, i);
+          const sc = perSide[i];
+          if (e === 0) continue;
+          if (e === 1 && sc[sc.length - 1] === 0) cost++; else fits = false;
+        }
+        if (fits && cost < bestCost) { best = s; bestCost = cost; }
+      }
+      starter = best;
+    }
+    if (starter >= 0) {
+      for (let i = 0; i < n; i++) {
+        const sc = perSide[i];
+        if (i !== w && excess(starter, i) === 1 && sc[sc.length - 1] === 0) perSide[i] = sc.slice(0, -1);
+      }
+      starter = (starter + 1) % n;
+    }
   });
 }
 

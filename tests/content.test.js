@@ -937,3 +937,51 @@ test('sectors: Bull is recognised whatever the page calls the bullseye, other un
   env2.show({ active: 1, panels: [P('Anna', [[20, cur(0)]]), P('Ben', [[cur(0)]], { throws: [] })] });
   assert.deepEqual(lastMatch(env2).legs[0].visits[0].darts, [{ score: 20 }, { score: 0 }, { score: 0 }]);
 });
+
+// ---- Trial (3 players): the new leg's placeholder 0 lands in the finished leg of the next starter ----
+// Real recording 2026-12-12 (trial recording, match 5): without handling, the 0 became a visit without darts and kept the
+// whole match at detail_level visits; the leg starter marker no longer fitted the counts and was ignored.
+
+// Leg 1 is over (Anna 60, 41 = 101; Anna started: Anna, Ben, Cleo, Anna). Ben has an extra trailing 0 and starts leg 2.
+const TRIAL_LEG1_DONE = (benStarter) => ({
+  active: 1,
+  panels: [
+    P('Anna', [[60, 41], [cur(0)]], { wonLegs: 1 }),
+    P('Ben', [[45, 0], [cur(0)]], { throws: [], legStarter: benStarter }),
+    P('Cleo', [[30], [cur(0)]]),
+  ],
+});
+
+test('trial: placeholder 0 in the finished leg of the next starter is dropped (marker of leg 2)', async () => {
+  const env = await load();
+  env.show(TRIAL_LEG1_DONE(true));
+  assertValid(env.events);
+  const m = lastMatch(env);
+  assert.equal(m.legs[0].starter_side, 1);
+  assert.deepEqual(sideScores(m.legs[0], 2), [45]);
+  assert.deepEqual(sideScores(m.legs[0], 3), [30]);
+});
+
+test('trial: placeholder 0 is dropped without a marker, the counts fit only one starter', async () => {
+  const env = await load();
+  env.show(TRIAL_LEG1_DONE(false));
+  assertValid(env.events);
+  const m = lastMatch(env);
+  assert.equal(m.legs[0].starter_side, 1);
+  assert.deepEqual(sideScores(m.legs[0], 2), [45]);
+});
+
+test('trial: a trailing 0 stays if the visit order allows it', async () => {
+  const env = await load();
+  // Ben started leg 1: Ben, Cleo, Anna, Ben, Cleo, Anna. Ben's last 0 is a real visit (2 visits = Anna's 2).
+  env.show({
+    active: 2,
+    panels: [
+      P('Anna', [[60, 41], [cur(0)]], { wonLegs: 1 }),
+      P('Ben', [[45, 0], [cur(0)]], { throws: [] }),
+      P('Cleo', [[30, 20], [cur(0)]], { throws: [] }),
+    ],
+  });
+  const m = lastMatch(env);
+  assert.deepEqual(sideScores(m.legs[0], 2), [45, 0]);
+});
