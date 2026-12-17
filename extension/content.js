@@ -1,7 +1,7 @@
 // Version of this code (= "version" in manifest.json, update together on every bump).
 // Hard-wired instead of getManifest(): this shows in the popup which code
 // is really running, even if Chrome still runs old code after an update.
-const CONTENT_VERSION = '1.1.1';
+const CONTENT_VERSION = '1.1.2';
 
 // Content script: reads the page DOM, rebuilds the complete ODMP match from the history
 // on every relevant change and reports it to the background ({type:'ODMP_EVENT', kind, match}).
@@ -244,6 +244,22 @@ function decidedBy(leg, side, scores) {
 // ASSUMPTION: each panel shows one block per completed leg; aligned from the oldest leg.
 const runningLeg = (players) => Math.max(0, ...players.map(p => p.completedLegs.length));
 
+// Did lastMatch already record visit `k` of `side` (0-based) in leg `leg` as a bust?
+function knownBust(leg, side, k) {
+  const l = session && session.lastMatch && Array.isArray(session.lastMatch.legs) ? session.lastMatch.legs[leg] : null;
+  if (!l || !Array.isArray(l.visits)) return false;
+  const v = l.visits.filter(x => x.side === side + 1)[k];
+  return !!v && v.bust === true && v.score === 0;
+}
+
+// Did lastMatch already record visit `k` of `side` (0-based) in leg `leg` as a bust?
+function knownBust(leg, side, k) {
+  const l = session && session.lastMatch && Array.isArray(session.lastMatch.legs) ? session.lastMatch.legs[leg] : null;
+  if (!l || !Array.isArray(l.visits)) return false;
+  const v = l.visits.filter(x => x.side === side + 1)[k];
+  return !!v && v.bust === true && v.score === 0;
+}
+
 // Completed visits only: { legs: [[scores per side]], current: [scores per side], curLeg }.
 function committedVisits(data) {
   const { players, winnerTileVisible, winnerTilePanelIdx, activePlayerIndex } = data;
@@ -262,6 +278,18 @@ function committedVisits(data) {
       if (!v.isCurrent) take = true;
       // A checkout in the WinnerTile counts as completed (winner = WinnerTile panel).
       else if (winnerTileVisible && i === winnerTilePanelIdx) take = v.score > 0;
+      // A bust of a waiting side right before the opponent's checkout never gets a next turn of its own: the
+      // page still shows it as isCurrent 0 with the "Überwurf" marker. Real case 2026-12-17: it was dropped and
+      // the winner had two visits in a row. Kept while the WinnerTile is up and, evidenced by lastMatch,
+      // after it (leg-transition residual).
+      else if (v.score === 0 && i !== winnerTilePanelIdx &&
+               ((winnerTileVisible && p.busted) || knownBust(curLeg, i, out.length))) take = true;
+      // A bust of a waiting side right before the opponent's checkout never gets a next turn of its own: the
+      // page still shows it as isCurrent 0 with the "Überwurf" marker. Real case 2026-12-17: it was dropped and
+      // the winner had two visits in a row. Kept while the WinnerTile is up and, evidenced by lastMatch,
+      // after it (leg-transition residual).
+      else if (v.score === 0 && i !== winnerTilePanelIdx &&
+               ((winnerTileVisible && p.busted) || knownBust(curLeg, i, out.length))) take = true;
       // After the WinnerTile (winner still active or none active: leg-transition residual,
       // match-end screen) the checkout stays counted, but only if lastMatch already knows this leg
       // as won by this side with exactly this visit (the WinnerTile was seen;

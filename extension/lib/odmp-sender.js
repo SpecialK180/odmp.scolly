@@ -169,18 +169,32 @@ function createSender(deps) {
         await storage.set({ odmpWarning: 'Match discarded: unknown event kind ' + String(kind).slice(0, 40) });
         return;
       }
-      const errors = lib.validateMatch(match, 'match.' + kind);
+      let toSend = match;
+      let warning = null;
+      let errors = lib.validateMatch(toSend, 'match.' + kind);
+      // Visits that break the order of play mean a visit was lost. Never send incomplete throw data and never
+      // invent the missing visit: fall back to the result only, so the receiver still gets the score.
+      if (errors.length && errors.every((e) => e.includes('order of play')) && Array.isArray(match.legs)) {
+        const reduced = JSON.parse(JSON.stringify(match));
+        reduced.detail_level = 'result';
+        delete reduced.legs;
+        if (lib.validateMatch(reduced, 'match.' + kind).length === 0) {
+          warning = 'Visits dropped, result only: ' + errors[0];
+          toSend = reduced;
+          errors = [];
+        }
+      }
       if (errors.length) {
         await storage.set({ odmpWarning: 'Match discarded: ' + errors[0] });
         return;
       }
       const cur = await load();
-      const fit = lib.fitToCapabilities(match, cur.capsRec ? cur.capsRec.caps : null, kind);
+      const fit = lib.fitToCapabilities(toSend, cur.capsRec ? cur.capsRec.caps : null, kind);
       if (fit.unfittable) {
         await storage.set({ odmpWarning: 'Match not sendable: ' + fit.unfittable });
         return;
       }
-      await storage.set({ odmpOutbox: lib.enqueue(cur.outbox, fit.kind || kind, fit.match), odmpWarning: null });
+      await storage.set({ odmpOutbox: lib.enqueue(cur.outbox, fit.kind || kind, fit.match), odmpWarning: warning });
     });
   }
 

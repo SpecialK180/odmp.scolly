@@ -284,6 +284,12 @@ function checkLegs(m, out) {
     visits.forEach((v, j) => {
       last = checkVisit(v, `${lp}.visits[${j}]`, { m, leg, prev, isLastOfLeg: j === visits.length - 1, isLastLeg }, out);
     });
+    // Order of play: the sides alternate from starter_side. A gap (a lost visit) shows up as two visits of the
+    // same side in a row; such a match is not sent (real case 2026-12-17: a bust before the checkout was lost).
+    if (isInt(leg.starter_side) && leg.starter_side >= 1 && leg.starter_side <= n) {
+      const bad = visits.findIndex((v, j) => isObj(v) && v.side !== ((leg.starter_side - 1 + j) % n) + 1);
+      if (bad >= 0) out.push(`${lp}.visits[${bad}].side: side ${((leg.starter_side - 1 + bad) % n) + 1} expected in the order of play (visit ${bad + 1}), ${visits[bad].side} given`);
+    }
     const reached0 = last !== null && last.remaining === 0;
     // ended_by
     switch (leg.ended_by) {

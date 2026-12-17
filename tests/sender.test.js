@@ -598,3 +598,18 @@ test('429 invalid header, valid body -> body applies', async () => {
 test('rate_limited with 200 and retry_after 0 -> 1 s, one POST per pump()', async () => {
   assert.equal(await observedDelay({}, { retry_after: 0 }, 200), 1000);
 });
+
+test('lost visit (order of play broken) -> result only is sent, with a warning', async () => {
+  const { sender, fetch } = setup({ fetch: fakeFetch({ messages: [autoAck] }) });
+  const m = snap2();
+  m.legs[0].starter_side = 2; // same visits, but the order of play no longer fits
+  await sender.handleEvent({ kind: 'updated', match: m });
+  const st = await sender.getStatus();
+  assert.match(st.warning, /^Visits dropped, result only: .*order of play/);
+  assert.equal(st.queued, 1);
+  await sender.pump();
+  const sent = fetch.bodies()[0].payload;
+  assert.equal(sent.detail_level, 'result');
+  assert.equal(sent.legs, undefined);
+  assert.deepEqual(sent.result, m.result);
+});

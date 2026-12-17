@@ -259,3 +259,15 @@ test('localIso: RFC 3339 with local offset', () => {
   assert.match(s, /^2026-11-12T22:12:40/);
   assert.ok(isTimestamp(localIso()));
 });
+
+test('order of play: a lost visit (same side twice in a row) is rejected', () => {
+  const m = fixture();
+  m.legs[0].visits.splice(3, 1); // opponent's second visit is missing
+  assert.ok(validateMatch(m).some((e) => /order of play/.test(e)));
+});
+
+test('order of play: wrong starter_side is rejected', () => {
+  const m = fixture();
+  m.legs[0].starter_side = 2;
+  assert.ok(validateMatch(m).some((e) => /order of play/.test(e)));
+});

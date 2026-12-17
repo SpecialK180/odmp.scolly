@@ -484,13 +484,13 @@ test('correction after a won match (last visit only) keeps the same match_id', a
 });
 
 // Probes 4b/8/8b (re-review 3): unfitting but not rematch-like state after a won match.
-function assertOldMatchKept(env2, oldId) {
+function assertOldMatchKept(env2, oldId, { valid = true } = {}) {
   assert.ok(env2.events.every((e) => e.match.match_id === oldId), 'no new match_id');
   const s = env2.storage.get('odmpSession');
   assert.equal(s.matchId, oldId);
   assert.equal(s.lastMatch.result.outcome, 'won');
   assert.deepEqual(s.lastMatch.result.legs, [2, 0]);
-  assertValid(env2.events);
+  if (valid) assertValid(env2.events);
 }
 
 test('reload after match win, only leg 1 rendered (legs label shows 2) → old match_id, full render restores', async () => {
@@ -517,7 +517,8 @@ test('reload after match win, only one panel rendered → no additional matches'
   const env2 = await load(env.storage);
   env2.show({ active: -1, panels: [P('Anna', [[60, 41], [60, 41]]), P('Ben', [])] });
   env2.show({ ...S.matchWon, winner: -1, active: -1 });
-  assertOldMatchKept(env2, oldId);
+  // The garbage intermediate state breaks the order of play: the sender discards that message (validateMatch).
+  assertOldMatchKept(env2, oldId, { valid: false });
 });
 
 test('match end: residual only in the loser panel, winner active, legs 2 → no new match', async () => {
@@ -528,7 +529,8 @@ test('match end: residual only in the loser panel, winner active, legs 2 → no 
   // Next full render: WinnerTile gone, winner active, legs label still shows 2.
   env.show({ active: 0, panels: [P('Anna', [[60, 41], [60, cur(41)]], { wonLegs: 2 }), P('Ben', [[45], [26, 26, cur(0)]])] });
   const after = { events: env.events.slice(n), storage: env.storage };
-  assertOldMatchKept(after, oldId);
+  // The residual state breaks the order of play: the sender discards that message (validateMatch).
+  assertOldMatchKept(after, oldId, { valid: false });
 });
 
 test('correction after match win: both last visits changed in value → same match_id', async () => {
@@ -984,4 +986,26 @@ test('trial: a trailing 0 stays if the visit order allows it', async () => {
   });
   const m = lastMatch(env);
   assert.deepEqual(sideScores(m.legs[0], 2), [45, 0]);
+});
+
+// Real case 2026-12-17 (Board 6): the waiting side busts and the opponent checks out right away. The bust
+// is shown as an isCurrent 0 with the "Überwurf" marker and never gets its own next turn, so it was dropped
+// and two visits of the winner followed each other.
+test('bust of the waiting side directly before the opponent\'s checkout is kept as a visit', async () => {
+  const env = await load();
+  const bustDarts = { throws: [60], sectors: ['T20'], busted: true };
+  const miss = { throws: [0, 0, 0], sectors: ['Keine', 'Keine', 'Keine'] };
+  const states = [
+    S.start, S.annaDart3, S.benUp, S.benDart3, S.annaUp2,
+    { active: 0, panels: [P('Anna', [[60, cur(0)]], miss), P('Ben', [[45, cur(0)]])] },
+    { active: 1, panels: [P('Anna', [[60, cur(0)]], miss), P('Ben', [[45, cur(0)]], { throws: [] })] },
+    { active: 1, panels: [P('Anna', [[60, cur(0)]], miss), P('Ben', [[45, cur(0)]], bustDarts)] },
+    { active: 0, panels: [P('Anna', [[60, 0, cur(0)]], { throws: [] }), P('Ben', [[45, cur(0)]], bustDarts)] },
+    { active: 0, winner: 0, panels: [P('Anna', [[60, 0, cur(41)]], { throws: [1, 20, 20] }), P('Ben', [[45, cur(0)]], bustDarts)] },
+  ];
+  for (const s of states) env.show(s);
+  assertValid(env.events);
+  const m = lastMatch(env);
+  assert.deepEqual(m.legs[0].visits.map((x) => [x.side, x.score]), [[1, 60], [2, 45], [1, 0], [2, 0], [1, 41]]);
+  assert.equal(m.legs[0].visits[3].bust, true);
 });
